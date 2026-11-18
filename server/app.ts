@@ -29,7 +29,7 @@ import { parsePriceFromText } from "../shared/ocr.js";
 import type { Area, Item, Observation, ReppoRecord, StoredVerdict, VerdictLabel } from "../shared/types.js";
 import { DEMO_DEFAULT, hasReppo, hasServ, hasTelegram, reppoDailyCap, telegramWebhookSecret } from "./env.js";
 import { judgeWithServ, ServUnavailableError } from "./serv.js";
-import { isTerminal, refreshEval, ReppoBudgetError, submitEval } from "./reppo.js";
+import { isTerminal, refreshEval, ReppoBudgetError, submitEval, syncEvals } from "./reppo.js";
 import { demoObservations, getBenchmark, getSeed, getStore, loadDemoEvals } from "./store.js";
 
 const app = new Hono();
@@ -271,7 +271,7 @@ app.post("/api/check", async (c) => {
 
   const store = await getStore();
   await store.addVerdict(stored);
-  return c.json({ verdict: publicVerdict(stored), timing: { servMs } });
+  return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)), timing: { servMs } });
 });
 
 function fixtureEvalFor(itemId: string, areaId: string, quote: number) {
@@ -284,21 +284,66 @@ function fixtureEvalFor(itemId: string, areaId: string, quote: number) {
   );
 }
 
-function reppoSummary(stored: StoredVerdict) {
+/** The trust rule Reppo scores drive, shared by the live store and the demo read-out. */
+export function trustRule(score: number | null, decision: string | null): "boosted" | "reduced" | "unchanged" {
+  if (decision === "reject" || (score != null && score < 60)) return "reduced";
+  if (score != null && score >= 85) return "boosted";
+  return "unchanged";
+}
+
+function cleanReason(reason: string | null | undefined): string | null {
+  if (!reason) return null;
+  return reason.replace(/^(fair|high|low|uncertain)\.\s+/i, "").trim() || null;
+}
+
+/** One plain sentence on what a finished Reppo score did to future ranges. */
+export function reppoImpact(effect: string | null | undefined, itemName: string, areaName: string, demo: boolean): string | null {
+  if (!effect) return null;
+  const where = `${areaName} ${itemName.toLowerCase()} ranges`;
+  if (demo) {
+    if (effect === "boosted") return `On a live check, this score would make the confirmation count 15% more in ${where}. Demo mode changes nothing.`;
+    if (effect === "reduced") return `On a live check, this score would halve how much the confirmation counts in ${where}. Demo mode changes nothing.`;
+    return `On a live check, this score would keep the confirmation at its normal weight in ${where}. Demo mode changes nothing.`;
+  }
+  if (effect === "boosted") return `This confirmation now counts 15% more in ${where}.`;
+  if (effect === "reduced") return `This confirmation now counts half as much in ${where}, so a weak check cannot drag the range.`;
+  return `This confirmation keeps its normal weight in ${where}.`;
+}
+
+function reppoSummary(stored: StoredVerdict, rec?: ReppoRecord | null) {
   if (!stored.reppoEvalId) return null;
   const status = stored.reppoStatus ?? null;
+  const score = stored.reppoScore ?? null;
+  const decision = stored.reppoDecision ?? null;
+  const checked = status === "COMPLETED";
+  const effect = checked ? (stored.demo ? trustRule(score, decision) : (rec?.trustEffect ?? null)) : null;
   return {
     evalId: stored.reppoEvalId,
     status,
-    state: status === "COMPLETED" ? "checked" : status === "FAILED" ? "failed" : "pending",
-    score: stored.reppoScore ?? null,
+    state: checked ? "checked" : status === "FAILED" ? "failed" : "pending",
+    score,
     route: stored.reppoRoute ?? null,
-    decision: stored.reppoDecision ?? null,
-    reason: stored.reppoReason ?? null,
+    decision,
+    reason: cleanReason(stored.reppoReason),
+    confidence: rec?.confidence ?? null,
+    rubric: rec?.rubric ?? null,
+    latencyMs: rec?.latencyMs ?? null,
+    trustEffect: effect,
+    trustBefore: stored.demo ? null : (rec?.trustBefore ?? null),
+    trustAfter: stored.demo ? null : (rec?.trustAfter ?? null),
+    impact: checked ? reppoImpact(effect, stored.itemName ?? stored.itemId, stored.areaName ?? stored.areaId, stored.demo) : null,
+    submittedAt: rec?.createdAt ?? null,
   };
 }
 
-function publicVerdict(stored: StoredVerdict) {
+async function reppoRecordFor(stored: StoredVerdict): Promise<ReppoRecord | null> {
+  if (!stored.reppoEvalId) return null;
+  if (stored.demo) return loadDemoEvals().find((e) => e.evalId === stored.reppoEvalId) ?? null;
+  const store = await getStore();
+  return (await store.getReppo(stored.reppoEvalId)) ?? null;
+}
+
+function publicVerdict(stored: StoredVerdict, rec?: ReppoRecord | null) {
   const seed = getSeed();
   const country = stored.country ?? "NG";
   const item = resolveItem(seed.items, { itemId: stored.itemId });
@@ -334,7 +379,7 @@ function publicVerdict(stored: StoredVerdict) {
     servAvailable: Boolean(stored.serv),
     servError: stored.servError ?? null,
     demo: stored.demo,
-    reppo: reppoSummary(stored),
+    reppo: reppoSummary(stored, rec),
     createdAt: stored.createdAt,
   };
 }
@@ -353,7 +398,7 @@ app.get("/api/verdict/:id", async (c) => {
       // Keep the last known status; the next read will try again.
     }
   }
-  return c.json({ verdict: publicVerdict(stored) });
+  return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)) });
 });
 
 app.post("/api/feedback", async (c) => {
@@ -433,7 +478,7 @@ app.post("/api/feedback", async (c) => {
     const pub = publicVerdict(stored);
     const pack = evidencePackText({
       itemName: pub.itemName,
-      areaName: `${pub.areaName}, ${pub.countryName}`,
+      areaName: pub.areaName === pub.countryName ? pub.countryName : `${pub.areaName}, ${pub.countryName}`,
       currency,
       unit: stored.unit,
       quote: stored.quote,
@@ -510,6 +555,7 @@ app.get("/api/board", async (c) => {
 
 app.get("/api/metrics", async (c) => {
   const demo = wantDemo(c.req.query("demo"));
+  if (hasReppo()) await syncEvals({ limit: 4, budgetMs: 4_000 }).catch(() => undefined);
   const store = await getStore();
   const bench = benchmarkReport();
   const demoEvals = demo ? loadDemoEvals() : [];
@@ -564,7 +610,7 @@ app.get("/api/metrics", async (c) => {
         score: e.score,
         decision: e.decision,
         route: e.route,
-        reason: e.reason,
+        reason: cleanReason(e.reason),
         creditsCharged: e.creditsCharged,
         latencyMs: e.latencyMs ?? null,
         trustEffect: e.trustEffect ?? null,
@@ -582,11 +628,121 @@ app.get("/api/metrics", async (c) => {
   });
 });
 
+// Public Reppo feed: every live eval, what it scored, and what it changed.
+// No device hashes, no raw evidence packs, only the item, place and amounts.
+app.get("/api/reppo/feed", async (c) => {
+  if (hasReppo() && c.req.query("sync") !== "0") await syncEvals({ limit: 4, budgetMs: 4_000 }).catch(() => undefined);
+  const store = await getStore();
+  const seed = getSeed();
+  const evals = await store.listReppo();
+  const obs = (await store.listObservations()).filter((o) => o.tag !== "demo");
+  const asOf = new Date();
+  const items = [];
+  for (const r of evals.slice(0, 40)) {
+    const v = r.verdictId ? await store.getVerdict(r.verdictId) : undefined;
+    const ob = obs.find((o) => o.verdictId && o.verdictId === r.verdictId);
+    let range: { before: number | null; after: number | null } | null = null;
+    if (v && ob && r.trustBefore != null && r.trustAfter != null) {
+      const item = resolveItem(seed.items, { itemId: v.itemId });
+      const area = areaFromId(seed.areas, v.areaId);
+      if (item && area) {
+        const same = obs.filter((o) => o.itemId === v.itemId && (o.currency ?? "NGN") === (v.currency ?? "NGN"));
+        const now = codeVerdict(item, area, v.quote, seed.officialRefs, same, seed.areas, asOf, { includeDemo: false });
+        const without = codeVerdict(
+          item,
+          area,
+          v.quote,
+          seed.officialRefs,
+          same.map((o) => (o.id === ob.id ? { ...o, trust: r.trustBefore as number } : o)),
+          seed.areas,
+          asOf,
+          { includeDemo: false },
+        );
+        range = { before: without.range.mid, after: now.range.mid };
+      }
+    }
+    items.push({
+      evalId: r.evalId,
+      status: r.status,
+      score: r.score,
+      decision: r.decision,
+      route: r.route,
+      confidence: r.confidence ?? null,
+      rubric: r.rubric ?? null,
+      reason: cleanReason(r.reason),
+      latencyMs: r.latencyMs ?? null,
+      creditsCharged: r.creditsCharged,
+      trustEffect: r.trustEffect ?? null,
+      trustBefore: r.trustBefore ?? null,
+      trustAfter: r.trustAfter ?? null,
+      createdAt: r.createdAt,
+      completedAt: r.completedAt ?? null,
+      check: v
+        ? {
+            itemName: v.itemName ?? v.itemId,
+            areaName: v.areaName ?? v.areaId,
+            country: v.country ?? "NG",
+            countryName: countryName(v.country ?? "NG"),
+            currency: v.currency ?? "NGN",
+            locale: localeFor(v.country ?? "NG"),
+            quote: v.quote,
+            paid: ob?.price ?? null,
+            label: v.final,
+            observationStatus: ob?.status ?? null,
+          }
+        : null,
+      midBefore: range?.before ?? null,
+      midAfter: range?.after ?? null,
+      impact:
+        r.status === "COMPLETED" && v
+          ? reppoImpact(r.trustEffect ?? null, v.itemName ?? v.itemId, v.areaName ?? v.areaId, false)
+          : null,
+    });
+  }
+  const done = items.filter((e) => e.status === "COMPLETED" && e.score != null);
+  const scores = done.map((e) => e.score as number);
+  const avg = scores.length ? scores.reduce((a, b) => a + b, 0) / scores.length : null;
+  return c.json({
+    generatedAt: asOf.toISOString(),
+    rule: { boostAt: 85, boostBy: 0.15, cutBelow: 60, cutTo: 0.5, cutOnReject: true },
+    totals: {
+      submitted: items.length,
+      completed: done.length,
+      pending: items.filter((e) => !isTerminal(e.status)).length,
+      failed: items.filter((e) => e.status === "FAILED").length,
+      accepted: done.filter((e) => e.decision === "accept").length,
+      rejected: done.filter((e) => e.decision === "reject").length,
+      averageScore: avg == null ? null : Math.round(avg * 10) / 10,
+      medianScore: median(scores),
+      bestScore: scores.length ? Math.max(...scores) : null,
+      boosted: done.filter((e) => e.trustEffect === "boosted").length,
+      unchanged: done.filter((e) => e.trustEffect === "unchanged").length,
+      reduced: done.filter((e) => e.trustEffect === "reduced").length,
+      routes: {
+        ship: done.filter((e) => e.route === "ship").length,
+        review: done.filter((e) => e.route === "review").length,
+        block: done.filter((e) => e.route === "block").length,
+      },
+      creditsCharged: done.reduce((a, e) => a + (e.creditsCharged ?? 0), 0),
+      countries: [...new Set(done.map((e) => e.check?.country).filter(Boolean))].length,
+    },
+    evals: items,
+  });
+});
+
+// Daily cron (and safe to call any time): reading Reppo results costs no credits.
+app.get("/api/cron/reppo-sync", async (c) => {
+  if (!hasReppo()) return c.json({ ok: false, reason: "Reppo is not configured." });
+  if (rateLimited(c, "sync", undefined, 6, 60_000)) return c.json({ error: "Too many syncs." }, 429);
+  const result = await syncEvals({ limit: 12, budgetMs: 8_000 });
+  return c.json({ ok: true, ...result });
+});
+
 app.get("/api/reppo/:id", async (c) => {
   const id = c.req.param("id");
   const store = await getStore();
   const stored = await store.getReppo(id);
-  if (stored) return c.json({ eval: stored, source: "live" });
+  if (stored) return c.json({ eval: { ...stored, reason: cleanReason(stored.reason) }, source: "live" });
   const demo = loadDemoEvals().find((e) => e.evalId === id);
   if (demo) return c.json({ eval: demo, source: "demo" });
   return c.json({ error: "Eval was not found." }, 404);

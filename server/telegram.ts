@@ -36,6 +36,7 @@ export const MENU = {
   how: "How it works",
   country: "Change country",
   metrics: "Accuracy",
+  reppo: "Reppo scores",
 } as const;
 
 const TYPE_ITEM = "Something else";
@@ -173,7 +174,7 @@ function replyKeyboard(labels: string[], perRow = 2, persistent = false) {
 }
 
 function mainMenuKeyboard() {
-  return replyKeyboard([MENU.check, MENU.board, MENU.how, MENU.country, MENU.metrics], 2, true);
+  return replyKeyboard([MENU.check, MENU.board, MENU.reppo, MENU.how, MENU.country, MENU.metrics], 2, true);
 }
 
 function inline(rows: Array<Array<{ text: string; callback_data?: string; url?: string }>>) {
@@ -250,9 +251,9 @@ function placeSuggestions(country: string): string[] {
 
 const WELCOME = `Ada here. Fair Price checks whether a quoted price is fair, for anything, anywhere, in local currency.
 
-The Fair Price engine finds the usual range from cited public prices and confirmed payments. SERV Reasoning by OpenServ explains the verdict. When you confirm what you paid, Reppo's Eval Router scores the check independently, and that score sets how much the confirmation counts.
+The Fair Price engine finds the usual range from cited public prices and confirmed payments. SERV Reasoning by OpenServ explains the verdict. When you confirm what you paid, Reppo's Eval Router acts as the independent judge: a panel of evaluators scores the whole check, and that score sets how much your confirmation counts for everyone after you.
 
-Pick a button to start.`;
+Pick a button to start. Tap Reppo scores to see every live score.`;
 
 const HOW_IT_WORKS = `How Fair Price works
 
@@ -260,7 +261,7 @@ const HOW_IT_WORKS = `How Fair Price works
 
 2. SERV Reasoning by OpenServ reads your quote against that range and explains the verdict, with a haggling tip.
 
-3. When you confirm what you paid, Reppo's Eval Router scores the check independently. High scores raise how much that confirmation counts, low scores cut it.
+3. When you confirm what you paid, Reppo's Eval Router is the independent judge. A panel of evaluators scores the check from 0 to 100. A score of 85 or more makes your confirmation count 15% more. A rejection or a score under 60 halves it. Tap Reppo scores to see every live score.
 
 Open the site for the full walk-through.`;
 
@@ -447,6 +448,10 @@ async function route(chatId: number, s: ChatSession, text: string, hasPhoto: boo
   }
   if (text === MENU.metrics || text === "/metrics") {
     await sendMetrics(chatId);
+    return;
+  }
+  if (text === MENU.reppo || text === "/reppo") {
+    await sendReppoFeed(chatId);
     return;
   }
   if (text === MENU.board || text.startsWith("/board")) {
@@ -731,7 +736,7 @@ async function confirmPaid(chatId: number, s: ChatSession, amount: number) {
     s.step = "idle";
     const mid = await say(
       chatId,
-      "Saved. Thank you, this helps the next person nearby. Reppo is scoring this, about a minute.",
+      "Saved. Thank you, this helps the next person nearby.\n\nSent to Reppo's Eval Router. An independent panel of evaluators is scoring this check now, usually in about a minute. Tap Refresh score to see the result and what it changed.",
       reppoKeyboard(),
     );
     s.reppoMessageId = mid;
@@ -742,27 +747,42 @@ async function confirmPaid(chatId: number, s: ChatSession, amount: number) {
   await say(
     chatId,
     scored
-      ? `Saved. Thank you, this helps the next person nearby. ${scored}`
+      ? `Saved. Thank you, this helps the next person nearby.\n\n${scored}`
       : "Saved. Thank you, this helps the next person nearby.",
     mainMenuKeyboard(),
   );
 }
 
+type ReppoView = {
+  state?: string;
+  score?: number | null;
+  decision?: string | null;
+  route?: string | null;
+  confidence?: string | null;
+  impact?: string | null;
+  evalId?: string;
+};
+
 async function currentReppoLine(verdictId: string): Promise<string | null> {
   const response = await app.request(`/api/verdict/${verdictId}`);
   if (!response.ok) return null;
-  const body = (await response.json()) as {
-    verdict?: { reppo?: { state?: string; score?: number | null; decision?: string | null } | null };
-  };
+  const body = (await response.json()) as { verdict?: { reppo?: ReppoView | null } };
   return formatReppo(body.verdict?.reppo);
 }
 
-function formatReppo(reppo?: { state?: string; score?: number | null; decision?: string | null } | null): string | null {
+const ROUTE_WORDS: Record<string, string> = { ship: "ship, good to use", review: "review, worth a human look", block: "block, do not use" };
+
+export function formatReppo(reppo?: ReppoView | null): string | null {
   if (!reppo) return null;
   if (reppo.state === "checked") {
     const score = reppo.score != null ? `${Math.round(reppo.score)}/100` : "a score";
-    const decision = reppo.decision ? `, ${reppo.decision}` : "";
-    return `Reppo scored this check: ${score}${decision}.`;
+    const decision = reppo.decision === "accept" ? "accepted" : reppo.decision === "reject" ? "not accepted" : reppo.decision;
+    const lines = [`Reppo verified this check: ${score}${decision ? `, ${decision}` : ""}.`];
+    if (reppo.route) lines.push(`Route: ${ROUTE_WORDS[reppo.route] ?? reppo.route}.`);
+    if (reppo.confidence) lines.push(`Evaluator agreement: ${reppo.confidence}.`);
+    if (reppo.impact) lines.push(reppo.impact);
+    if (reppo.evalId) lines.push(`Eval ${reppo.evalId}`);
+    return lines.join("\n");
   }
   if (reppo.state === "failed") return "Reppo could not score this check. Your confirmation is still saved.";
   return null;
@@ -779,9 +799,7 @@ async function refreshReppoScore(
     return;
   }
   const response = await app.request(`/api/verdict/${s.verdictId}`);
-  const body = (await response.json()) as {
-    verdict?: { reppo?: { state?: string; score?: number | null; decision?: string | null } | null };
-  };
+  const body = (await response.json()) as { verdict?: { reppo?: ReppoView | null } };
   const reppo = body.verdict?.reppo;
   if (!reppo || reppo.state === "pending") {
     await answer(callbackId, "Still scoring, about a minute. Tap Refresh score again shortly.");
@@ -791,16 +809,41 @@ async function refreshReppoScore(
   await answer(callbackId, reppo.state === "checked" ? "Score is in." : "Update is in.");
   const mid = messageId ?? s.reppoMessageId;
   s.step = "idle";
-  await edit(chatId, mid, `Saved. Thank you, this helps the next person nearby. ${line}`, mainMenuFollowupInline());
+  await edit(chatId, mid, `Saved. Thank you, this helps the next person nearby.\n\n${line}`, reppoDoneInline());
 }
 
-function mainMenuFollowupInline() {
+function reppoDoneInline() {
   return inline([
+    [{ text: "See all Reppo scores", url: `${SITE_URL}/reppo` }],
     [
       { text: "Check another", callback_data: "fb:again" },
       { text: "Main menu", callback_data: "fb:menu" },
     ],
   ]);
+}
+
+async function sendReppoFeed(chatId: number) {
+  const response = await app.request("/api/reppo/feed?sync=1");
+  const f = (await response.json()) as {
+    totals: { completed: number; accepted: number; averageScore: number | null; bestScore: number | null; boosted: number; unchanged: number; reduced: number; countries: number };
+    evals: Array<{ status: string; score: number | null; decision: string | null; check: { itemName: string; areaName: string; countryName: string } | null }>;
+  };
+  const t = f.totals;
+  const recent = f.evals.filter((e) => e.status === "COMPLETED" && e.check).slice(0, 4);
+  const lines = [
+    "Reppo is Fair Price's independent judge. Every confirmed live check goes to Reppo's Eval Router, where a panel of evaluators scores it from 0 to 100.",
+    "",
+    `Scored so far: ${t.completed} ${t.completed === 1 ? "check" : "checks"} in ${t.countries} countries, ${t.accepted} accepted. Average ${t.averageScore ?? "n/a"}, best ${t.bestScore ?? "n/a"}.`,
+    `What the scores changed: ${t.boosted} confirmations count more, ${t.unchanged} kept their weight, ${t.reduced} count less.`,
+  ];
+  if (recent.length) {
+    lines.push("", "Latest:");
+    for (const e of recent) {
+      const d = e.decision === "accept" ? "accepted" : e.decision === "reject" ? "not accepted" : (e.decision ?? "");
+      lines.push(`${e.check!.itemName}, ${e.check!.areaName}: ${Math.round(e.score ?? 0)}/100, ${d}`);
+    }
+  }
+  await say(chatId, lines.join("\n"), urlButton("Open the Reppo feed", "/reppo"));
 }
 
 async function sendSoftFeedback(chatId: number, s: ChatSession, kind: "fair" | "not-fair") {
@@ -841,7 +884,7 @@ async function sendMetrics(chatId: number) {
     `Benchmark: ${m.benchmark.totalCases} price cases across ${Object.keys(m.benchmark.byCountry).length} countries, held-out test split ${t.seedOnly.cases} cases.`,
     `Public figures only: ${pct(t.seedOnly.accuracy)} correct (${t.seedOnly.correct}/${t.seedOnly.cases}).`,
     `After confirmations: ${pct(t.afterFeedback.accuracy)} correct (${t.afterFeedback.correct}/${t.afterFeedback.cases}).`,
-    `Reppo scored ${m.reppo.completed} confirmed checks. Median score ${m.reppo.medianScore ?? "n/a"}.`,
+    `Reppo scored ${m.reppo.completed} confirmed live checks. Median score ${m.reppo.medianScore ?? "n/a"}. Tap Reppo scores for the feed.`,
     "Open the Metrics page for the full breakdown.",
   ].join("\n");
   await say(chatId, text, urlButton("Open accuracy on the web", "/metrics"));

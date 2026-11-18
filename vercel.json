@@ -13,5 +13,11 @@
   ],
   "regions": [
     "iad1"
+  ],
+  "crons": [
+    {
+      "path": "/api/cron/reppo-sync",
+      "schedule": "0 7 * * *"
+    }
   ]
 }

@@ -117,4 +117,15 @@ alter table feedback add column if not exists currency text not null default 'NG
 alter table reppo_evals add column if not exists trust_effect text;
 `,
   },
+  {
+    // Reppo detail for the public feed: evaluator confidence, the rubric breakdown,
+    // and the exact trust weight before and after the score was applied.
+    version: "003_reppo_detail",
+    sql: `
+alter table reppo_evals add column if not exists confidence text;
+alter table reppo_evals add column if not exists rubric text;
+alter table reppo_evals add column if not exists trust_before double precision;
+alter table reppo_evals add column if not exists trust_after double precision;
+`,
+  },
 ];

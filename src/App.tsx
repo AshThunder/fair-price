@@ -7,6 +7,7 @@ import { detectCountry, getDemoFlag, saveCountry, setDemoFlag } from "./device";
 import { Board } from "./pages/Board";
 import { Home } from "./pages/Home";
 import { MetricsPage } from "./pages/Metrics";
+import { ReppoPage } from "./pages/Reppo";
 
 export function App() {
   const [params, setParams] = useSearchParams();
@@ -56,6 +57,7 @@ export function App() {
         />
         <Route path="/board" element={<Board demo={demo} catalog={catalog} country={country} onCountry={setCountry} />} />
         <Route path="/how" element={<HowPage />} />
+        <Route path="/reppo" element={<ReppoPage />} />
         <Route path="/metrics" element={<MetricsPage demo={demo} />} />
         <Route path="*" element={<Navigate to="/" replace />} />
       </Routes>

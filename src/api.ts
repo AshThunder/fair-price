@@ -47,6 +47,70 @@ export interface ReppoBadge {
   route: string | null;
   decision: string | null;
   reason: string | null;
+  confidence: string | null;
+  rubric: Record<string, number> | null;
+  latencyMs: number | null;
+  trustEffect: "boosted" | "reduced" | "unchanged" | null;
+  trustBefore: number | null;
+  trustAfter: number | null;
+  impact: string | null;
+  submittedAt: string | null;
+}
+
+export interface ReppoFeedEval {
+  evalId: string;
+  status: string;
+  score: number | null;
+  decision: string | null;
+  route: string | null;
+  confidence: string | null;
+  rubric: Record<string, number> | null;
+  reason: string | null;
+  latencyMs: number | null;
+  creditsCharged: number | null;
+  trustEffect: "boosted" | "reduced" | "unchanged" | null;
+  trustBefore: number | null;
+  trustAfter: number | null;
+  createdAt: string;
+  completedAt: string | null;
+  check: {
+    itemName: string;
+    areaName: string;
+    country: string;
+    countryName: string;
+    currency: string;
+    locale: string;
+    quote: number;
+    paid: number | null;
+    label: "fair" | "high" | "low" | "uncertain";
+    observationStatus: string | null;
+  } | null;
+  midBefore: number | null;
+  midAfter: number | null;
+  impact: string | null;
+}
+
+export interface ReppoFeed {
+  generatedAt: string;
+  rule: { boostAt: number; boostBy: number; cutBelow: number; cutTo: number; cutOnReject: boolean };
+  totals: {
+    submitted: number;
+    completed: number;
+    pending: number;
+    failed: number;
+    accepted: number;
+    rejected: number;
+    averageScore: number | null;
+    medianScore: number | null;
+    bestScore: number | null;
+    boosted: number;
+    unchanged: number;
+    reduced: number;
+    routes: { ship: number; review: number; block: number };
+    creditsCharged: number;
+    countries: number;
+  };
+  evals: ReppoFeedEval[];
 }
 
 export interface PublicVerdict {
@@ -207,6 +271,7 @@ export const api = {
       rows: BoardRow[];
     }>(`/api/board?country=${encodeURIComponent(country)}${areaId ? `&areaId=${encodeURIComponent(areaId)}` : ""}&demo=${demo ? "1" : "0"}`),
   metrics: (demo: boolean) => json<Metrics>(`/api/metrics?demo=${demo ? "1" : "0"}`),
+  reppoFeed: (sync = true) => json<ReppoFeed>(`/api/reppo/feed${sync ? "" : "?sync=0"}`),
 };
 
 export function money(n: number, currency: string, locale?: string): string {

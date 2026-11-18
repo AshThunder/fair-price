@@ -12,7 +12,7 @@ Three parts, each with one job:
 
 1. **Fair Price engine (our code)** computes the usual range from cited public prices for the country, region or city, plus payments people nearby confirmed. It decides the verdict. It never mixes currencies.
 2. **SERV Reasoning (OpenServ)** reads the quote against that range and the local data, explains the verdict in plain words, and writes the haggling tip. With no local data it gives a rough guess, shown as "Not sure yet, be the first to confirm".
-3. **Reppo Eval Router** independently scores each confirmed check. The score feeds back into trust: a high score raises how much that confirmation counts, a low score or a rejection cuts it. Scores and accuracy are on `/metrics`.
+3. **Reppo Eval Router** independently scores each confirmed check. The score feeds back into trust: a high score raises how much that confirmation counts, a low score or a rejection cuts it. Every live score, what it changed, and the trust rule are public on [`/reppo`](https://fairprice-global.vercel.app/reppo); accuracy is on `/metrics`.
 
 ```mermaid
 flowchart LR
@@ -45,11 +45,49 @@ Details:
 
 - **Engine.** Weighted-median range from dated public anchors plus accepted confirmations, all in one currency. Fallback stays inside the country: city, then region, then the whole country, then "not sure yet". 15% fair band, outlier quarantine, a 24-hour same-device duplicate window, and device trust that grows with accepted confirmations and drops with quarantined ones.
 - **SERV Reasoning** (`gpt-5.4-mini`, `inference-api.openserv.ai`) gets a sanitized evidence pack that states the currency and never converts it. The engine's range is authoritative: the label always follows where the quote sits in it, so the stamp, range bar, and text agree. If SERV's verdict differs, its reasons and tip are dropped and any specific reason it gives is shown as "Ada's note". If SERV is down, the UI shows the range and says so.
-- **Reppo Eval Router** (`https://eval.reppo.xyz/api/v1/agents/evals`). When someone confirms what they paid on a live check, the evidence pack, the verdict, and the paid amount go to Reppo as one `claim` eval. Status refreshes lazily when the check is read, so it works on serverless. On completion, a score of 85 or more multiplies that confirmation's trust by 1.15 (capped at 1.2); a rejection or a score under 60 halves it (floor 0.05). Each eval is applied once and recorded as boosted, unchanged, or reduced.
+- **Reppo Eval Router** (`https://eval.reppo.xyz/api/v1/agents/evals`). When someone confirms what they paid on a live check, the evidence pack, the verdict, and the paid amount go to Reppo as one `claim` eval. Status refreshes when the check is read, when `/reppo` or `/metrics` loads, and from a daily Vercel cron (`/api/cron/reppo-sync`), so no eval is left unread on serverless. Reading a result costs no credits. Latency is Reppo's own queue-to-result time. On completion, a score of 85 or more multiplies that confirmation's trust by 1.15 (capped at 1.2); a rejection or a score under 60 halves it (floor 0.05). Each eval is applied once and recorded as boosted, unchanged, or reduced, with the confirmation's exact weight before and after, Reppo's rubric scores and evaluator agreement.
 - **Anything, anywhere.** Every ISO country and currency is supported, with `Intl.NumberFormat` money formatting and local units (pounds and US gallons in the US, kilograms and litres elsewhere). Items and places are free text: a new item or town gets its own key, starts as "not sure yet", and builds a range from confirmations.
 - **Photo reader** runs in the browser with tesseract.js after a greyscale and contrast pass. Photos are never uploaded. It reads currency marks such as ₦, $, £, €, ₹, KSh and R$, skips pack sizes such as 75cl, and always asks you to check the number.
-- **Telegram bot** uses buttons, not slash commands: Check a price, Price board, How it works, Change country, and Accuracy. It asks for your country once (or reads it from your Telegram language when it has a region), then guides you through the item, unit, place and price. The verdict has I paid this, Looks fair and Looks off. How it works, the board and Accuracy include a short summary and a link to the web page. Slash commands still work as hidden fallbacks; the bot menu only lists `/start`.
+- **Telegram bot** uses buttons, not slash commands: Check a price, Price board, Reppo scores, How it works, Change country, and Accuracy. After I paid this, Refresh score shows Reppo's score, decision, route, evaluator agreement and what it changed. It asks for your country once (or reads it from your Telegram language when it has a region), then guides you through the item, unit, place and price. The verdict has I paid this, Looks fair and Looks off. How it works, the board and Accuracy include a short summary and a link to the web page. Slash commands still work as hidden fallbacks; the bot menu only lists `/start`.
 - **Abuse limits**: 30 checks and 20 confirmations per 10 minutes per IP and device, per instance.
+
+## Where Reppo works
+
+Reppo is the independent judge in Fair Price. It acts at one point, and it is visible in four places.
+
+**Where it acts.** When a buyer confirms what they paid on a live check (Demo off), and that price passes the duplicate and outlier checks, Fair Price sends one `claim` eval to Reppo's Eval Router: the item, place, currency, dated evidence with sources, the engine's range and verdict, SERV's reasons and tip, and the amount paid. No names, phone numbers, photos, device ids or exact locations. Reppo's evaluator panel scores it for accuracy, evidence and precision.
+
+**What it changes.** The score sets the weight of that confirmation in the weighted median the engine uses for every later check of the same item and place:
+
+| Reppo result | Effect on the confirmation |
+| --- | --- |
+| Score 85 or more | counts 15% more (x1.15, capped at 1.2) |
+| Accepted, 60 to 84 | keeps its normal weight |
+| Not accepted, or under 60 | counts half (x0.5, floor 0.05) |
+
+**Where you see it.**
+
+- On the verdict card after I paid this: a step-by-step "Reppo is judging this check" card, then a Reppo verified card with the score sticker, decision, route, evaluator agreement, the rubric bars, what it changed and the weight before and after.
+- [`/reppo`](https://fairprice-global.vercel.app/reppo): every live eval with item, place, quote, what the buyer paid, score, decision, effect and eval id; totals, average and best score, credits spent, and a score chart against the 60 and 85 lines.
+- Telegram: the Reppo scores button and the score message after Refresh score.
+- The home page line and Reppo strip, and the How it works page.
+
+**Live evals on production** (as of 18 Nov 2026, all `claim` evals at 440 credits; latency is Reppo's queue-to-result time):
+
+| Eval id | Check | Ada said | Buyer paid | Reppo | Effect |
+| --- | --- | --- | --- | --- | --- |
+| `cmwlmcxv1000008l5xrerohdo` | Fresh tomatoes, Kano, Nigeria, quoted ₦1,250 | Fair | ₦1,250 | 75, accepted, high agreement, 103 s | weight kept |
+| `cmweqj8od000008kw2cot90jq` | Men's haircut, Washington DC, US, quoted $5 | Not sure yet | $5 | 56, not accepted, 81 s | halved |
+| `cmwedq3wk000008l9wwh46lls` | Eggs, Tamil Nadu, India, quoted ₹96 | Not sure yet | ₹96 | 71, accepted, 32 s | weight kept |
+| `cmwecwbyz000108jvwsf0grkn` | Petrol, Dogbo, Benin, quoted 1,500 XOF | Not sure yet | 1,500 XOF | 54, not accepted, 82 s | halved |
+| `cmwe0b23v000007l2bhrl2tvm` | Phone screen repair, Abuja, Nigeria, quoted ₦25,000 | Not sure yet | ₦10,000 | 76, accepted, high agreement, 74 s | weight kept |
+| `cmwdvplvr000008joudgrwamp` | Fresh tomatoes, Kano, Nigeria, quoted ₦1,400 | Too high | ₦1,400 | 69, not accepted, 57 s | halved |
+| `cmwduf0ex000108iacwyug7j9` | Petrol, California, US, quoted $12 a gallon | Too high | $3 | 92, accepted, 91 s | counts 15% more |
+| `cmwdubc8l000008iaslqp1936` | Eggs, US, quoted $4.50 a dozen | Too high | $2 | 71, accepted, 58 s | weight kept |
+
+8 evals in 4 countries: 5 accepted, 3 not accepted, average 70.5, median 71, best 92, 3,520 credits. The best score went to a check where Ada called a $12 gallon of petrol too high and the buyer then paid $3: Reppo rewarded a correct warning. Reppo is strict: checks with no local data ("not sure yet") or a thin evidence trail score lower, and those confirmations count less, which is the point.
+
+Fixed on 18 Nov: three of these evals (92, 76 and 71) had finished at Reppo but were never read back, because results were only fetched when someone reopened the check. The feed sync and daily cron now read every unfinished eval, so their scores and trust effects are applied.
 
 ## Countries with starter data
 
@@ -96,27 +134,13 @@ Demo mode (header switch, or `?demo=1`) uses seeded data and saved Reppo evals. 
 | `FAIRPRICE_STORE=memory` | Force an in-memory PGlite store (tests use this). |
 | `SERV_TIMEOUT_MS` | SERV request timeout (default 30000). |
 
-## Environment
-
-| Variable | Purpose |
-| --- | --- |
-| `OPENSERV_API_KEY` | SERV Reasoning. Without it the code band is shown and the UI says the judgment service is off. |
-| `REPPO_API_KEY` | Reppo Eval Router. Without it confirmations are still saved, just not scored. |
-| `REPPO_DAILY_EVAL_CAP` | Rolling 24-hour cap on live evals (default 10, about 440 credits each). |
-| `FAIRPRICE_TELEGRAM_BOT_TOKEN` | Telegram bot. |
-| `TELEGRAM_WEBHOOK_SECRET` | If set, `/api/telegram` requires the matching `X-Telegram-Bot-Api-Secret-Token` header. |
-| `DATABASE_URL` or `POSTGRES_URL` | Postgres connection string. Takes priority over PGlite. Pooler URLs work (prepared statements are off). |
-| `PGLITE_DIR` | Local PGlite directory (default `data/.pglite`, gitignored). |
-| `FAIRPRICE_STORE=memory` | Force an in-memory PGlite store (tests use this). |
-| `SERV_TIMEOUT_MS` | SERV request timeout (default 30000). |
-
 ## Database
 
 All runtime state lives in SQL: checks (`verdicts`), confirmed prices (`observations`), feedback, 24-hour device duplicate keys (`device_keys`), device trust counters (`devices`), Reppo eval records (`reppo_evals`), and Telegram chat sessions (`tg_sessions`).
 
 - **Postgres** when `DATABASE_URL` or `POSTGRES_URL` is set (any hosted Postgres, for example Neon or Supabase). Nothing is provisioned by this repo.
 - **PGlite** (embedded Postgres in WebAssembly) otherwise, stored in `data/.pglite`. On Vercel without a database URL it falls back to memory, and `/api/health` reports `durable: false`.
-- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals.
+- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals. `003_reppo_detail` adds Reppo's evaluator agreement, rubric scores and the confirmation's weight before and after each score.
 - The duplicate check is a single atomic `INSERT … ON CONFLICT … WHERE` so two fast confirmations from one device cannot both count.
 - `npm run db:inspect` prints row counts and the latest evals (stop the server first when using PGlite, which is single-process).
 

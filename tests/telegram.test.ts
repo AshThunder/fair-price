@@ -64,6 +64,7 @@ describe("Telegram handler with synthetic updates", () => {
     expect(buttonLabels(lastMarkup())).toEqual([
       MENU.check,
       MENU.board,
+      MENU.reppo,
       MENU.how,
       MENU.country,
       MENU.metrics,

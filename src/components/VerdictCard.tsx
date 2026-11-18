@@ -1,10 +1,11 @@
 import { motion, useReducedMotion } from "motion/react";
 import { useEffect, useId, useRef, useState } from "react";
-import { api, money, type PublicVerdict, type ReppoBadge as Badge } from "../api";
+import { api, money, type PublicVerdict } from "../api";
 import { currencySymbol } from "../catalog";
 import { perUnit } from "../../shared/geo";
 import { getDeviceId } from "../device";
 import { Mascot } from "./Mascot";
+import { ReppoCard } from "./Reppo";
 
 const STAMP: Record<PublicVerdict["label"], string> = {
   fair: "Fair price",
@@ -79,76 +80,6 @@ function RangeRuler({ v }: { v: PublicVerdict }) {
   );
 }
 
-export function ReppoBadge({ reppo, confirmed, demo }: { reppo: Badge | null; confirmed: boolean; demo: boolean }) {
-  if (!reppo) {
-    if (demo) return null;
-    return (
-      <p className="reppo reppo-idle">
-        <ReppoMark />
-        {confirmed ? "Reppo will score this check shortly" : "Confirm what you paid and Reppo scores this check"}
-      </p>
-    );
-  }
-  if (reppo.state === "pending") {
-    return (
-      <p className="reppo reppo-pending" role="status">
-        <span className="dot-spinner" aria-hidden="true" />
-        Reppo is scoring this check. It takes about a minute
-      </p>
-    );
-  }
-  if (reppo.state === "failed") {
-    return (
-      <p className="reppo reppo-failed">
-        <ReppoMark />
-        Reppo could not score this check
-      </p>
-    );
-  }
-  return (
-    <details className="reppo reppo-checked">
-      <summary>
-        <ReppoMark />
-        <span>
-          Checked by Reppo
-          {reppo.score != null ? <strong className="reppo-score"> {Math.round(reppo.score)}/100</strong> : null}
-        </span>
-      </summary>
-      <dl className="reppo-details">
-        {reppo.decision ? (
-          <>
-            <dt>Decision</dt>
-            <dd>{reppo.decision === "accept" ? "Accepted" : reppo.decision === "reject" ? "Not accepted" : reppo.decision}</dd>
-          </>
-        ) : null}
-        {reppo.route ? (
-          <>
-            <dt>Route</dt>
-            <dd>{reppo.route}</dd>
-          </>
-        ) : null}
-        {reppo.reason ? (
-          <>
-            <dt>Why</dt>
-            <dd>{reppo.reason}</dd>
-          </>
-        ) : null}
-        <dt>Eval ID</dt>
-        <dd className="mono">{reppo.evalId}</dd>
-      </dl>
-    </details>
-  );
-}
-
-function ReppoMark() {
-  return (
-    <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round">
-      <path d="M12 3l7 3v6c0 4-3 7-7 9c-4-2-7-5-7-9V6z" />
-      <path d="M8.5 12l2.5 2.5l4.5-5" />
-    </svg>
-  );
-}
-
 export function VerdictSkeleton() {
   return (
     <motion.article className="verdict verdict-loading card" aria-busy="true" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}>
@@ -219,7 +150,16 @@ export function VerdictCard({
       const status = result.observation?.status;
       if (status === "rejected") setNote({ tone: "warn", text: "You already confirmed this item here today, so this one was not counted" });
       else if (status === "quarantine") setNote({ tone: "warn", text: "That amount is far from what others paid, so it is on hold until more prices agree" });
-      else setNote({ tone: "ok", text: kind === "paid" ? "Saved. The next person in your area gets a better range" : "Thanks for the feedback" });
+      else
+        setNote({
+          tone: "ok",
+          text:
+            kind === "paid"
+              ? result.reppo?.state === "pending"
+                ? "Saved and sent to Reppo. The next person in your area gets a better range"
+                : "Saved. The next person in your area gets a better range"
+              : "Thanks for the feedback",
+        });
       if (kind === "paid") {
         setConfirmed(true);
         if (result.reppo?.state === "pending") {
@@ -284,8 +224,6 @@ export function VerdictCard({
         </aside>
       ) : null}
 
-      <ReppoBadge reppo={verdict.reppo} confirmed={confirmed} demo={verdict.demo} />
-
       <p className="stack-line">
         <span>{STACK_LINE[verdict.label]}</span>
         <span aria-hidden="true">·</span>
@@ -293,7 +231,7 @@ export function VerdictCard({
         <span aria-hidden="true">·</span>
         <span>{verdict.demo ? "Demo text, no SERV call" : verdict.servAvailable ? "Explained by SERV" : "SERV unavailable"}</span>
         <span aria-hidden="true">·</span>
-        <span>{verdict.reppo?.state === "checked" ? "Scored by Reppo" : "Reppo scores it once you confirm"}</span>
+        <span>{verdict.reppo?.state === "checked" ? `Judged by Reppo, ${Math.round(verdict.reppo.score ?? 0)}/100` : "Reppo judges it once you confirm"}</span>
       </p>
 
       <details className="evidence">
@@ -350,6 +288,8 @@ export function VerdictCard({
           </p>
         ) : null}
       </section>
+
+      <ReppoCard reppo={verdict.reppo} confirmed={confirmed} demo={verdict.demo} />
     </motion.article>
   );
 }

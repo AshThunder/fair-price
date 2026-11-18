@@ -38,7 +38,7 @@ function verdict(id: string): StoredVerdict {
 
 describe("SqlStore on PGlite", () => {
   it("runs migrations once and records them", async () => {
-    expect(await store.appliedMigrations()).toEqual(["001_init", "002_global_currency"]);
+    expect(await store.appliedMigrations()).toEqual(["001_init", "002_global_currency", "003_reppo_detail"]);
     await store.init();
     expect(store.kind).toBe("pglite");
     expect(store.durable).toBe(false);
@@ -120,7 +120,7 @@ describe("store selection", () => {
     await a.close();
     const b = await createStore({ pgliteDir: dir });
     expect((await b.getVerdict("v-persist"))?.id).toBe("v-persist");
-    expect(await b.appliedMigrations()).toEqual(["001_init", "002_global_currency"]);
+    expect(await b.appliedMigrations()).toEqual(["001_init", "002_global_currency", "003_reppo_detail"]);
     await b.close();
   });
 });

@@ -18,7 +18,7 @@ export function evidencePackText(input: {
   low: number | null;
   high: number | null;
   fallback: string;
-  points: Array<{ id: string; kind: string; price: number; label: string; period?: string }>;
+  points: Array<{ id: string; kind: string; price: number; label: string; period?: string; weight?: number; sourceUrl?: string }>;
   reasons: string[];
   verdict: string;
   tip: string;
@@ -43,9 +43,17 @@ export function evidencePackText(input: {
       `Outcome: the buyer later confirmed paying ${amt(input.paid)}. Judge whether the verdict, range, and tip were accurate and useful given the evidence and this outcome.`,
     );
   }
-  lines.push(`Evidence:`);
+  lines.push(`Evidence (each point is dated; official figures carry their published source):`);
   for (const p of input.points) {
-    lines.push(`- ${p.id} ${p.kind} ${amt(p.price)} (${p.label}${p.period ? ", " + p.period : ""})`);
+    const parts = [p.label];
+    if (p.period && !p.label.includes(p.period)) parts.push(`period ${p.period}`);
+    if (typeof p.weight === "number") parts.push(`weight ${Math.round(p.weight * 100) / 100}`);
+    if (p.kind === "official" && p.sourceUrl) parts.push(`source ${p.sourceUrl}`);
+    if (p.kind === "observation") parts.push("anonymous confirmed payment that passed duplicate and outlier checks");
+    lines.push(`- ${p.id} ${p.kind} ${amt(p.price)} (${parts.join("; ")})`);
   }
+  lines.push(
+    "Method: the verdict label comes from a weighted median of these points with at least a 15 percent band; the reasons and tip are written by SERV Reasoning and may not override the band.",
+  );
   return sanitizeForEval(lines.join("\n"));
 }

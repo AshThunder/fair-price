@@ -67,9 +67,9 @@ export const STACK = [
   {
     key: "reppo",
     step: "3",
-    title: "Reppo keeps it honest",
+    title: "Reppo is the independent judge",
     who: "Reppo Eval Router",
-    body: "When you confirm what you paid, Reppo scores the check independently. High scores raise how much that confirmation counts, low scores cut it. The scores are on the Metrics page.",
+    body: "When you confirm what you paid, a panel of evaluators at Reppo scores the whole check from 0 to 100. A score of 85 or more makes your price count 15% more. A rejection or a score under 60 halves it. Every live score is public on the Reppo page.",
     Art: ReppoArt,
     tone: "leaf",
   },
@@ -144,8 +144,10 @@ export function HowPage() {
             <strong>You confirm</strong> what you actually paid. Anti-gaming checks hold back duplicates and outliers.
           </li>
           <li>
-            <strong>Reppo's Eval Router</strong> scores the confirmed check. A high score raises the trust of that confirmation, a low score or a
-            rejection cuts it, and the next person nearby gets a better range. Accuracy before and after confirmations is on the Metrics page.
+            <strong>Reppo's Eval Router</strong> is the independent judge. Its panel of evaluators scores the confirmed check for accuracy,
+            evidence and precision. A score of 85 or more raises the weight of that confirmation by 15%, a rejection or a score under 60 halves
+            it, and the next person nearby gets a range shaped by prices Reppo trusts. Every live score is on the{" "}
+            <Link to="/reppo">Reppo page</Link>.
           </li>
         </ol>
         <p className="muted small">

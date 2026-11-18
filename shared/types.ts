@@ -231,6 +231,13 @@ export interface ReppoRecord {
   lastPolledAt?: string;
   /** How this score changed the trust of the confirmation it scored. */
   trustEffect?: string | null;
+  /** Evaluator agreement reported by Reppo: low, medium or high. */
+  confidence?: string | null;
+  /** Per-dimension rubric scores from Reppo, e.g. { accuracy: 85 }. */
+  rubric?: Record<string, number> | null;
+  /** Trust weight of the scored confirmation before and after the score applied. */
+  trustBefore?: number | null;
+  trustAfter?: number | null;
 }
 
 export interface MetricSnapshot {

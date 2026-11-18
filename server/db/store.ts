@@ -58,6 +58,10 @@ function toReppo(r: Row): ReppoRecord {
     completedAt: r.completed_at ? iso(r.completed_at) : undefined,
     lastPolledAt: r.last_polled_at ? iso(r.last_polled_at) : undefined,
     trustEffect: (r.trust_effect as string | null) ?? null,
+    confidence: (r.confidence as string | null) ?? null,
+    rubric: r.rubric ? json<Record<string, number>>(r.rubric) ?? null : null,
+    trustBefore: num(r.trust_before),
+    trustAfter: num(r.trust_after),
   };
 }
 
@@ -271,8 +275,8 @@ export class SqlStore {
   async upsertReppo(r: ReppoRecord): Promise<ReppoRecord> {
     await this.init();
     await this.db.query(
-      `insert into reppo_evals (eval_id, verdict_id, task_type, status, score, decision, route, reason, credits_charged, latency_ms, created_at, completed_at, last_polled_at)
-       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `insert into reppo_evals (eval_id, verdict_id, task_type, status, score, decision, route, reason, credits_charged, latency_ms, created_at, completed_at, last_polled_at, confidence, rubric)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        on conflict (eval_id) do update set
          verdict_id = coalesce(nullif(excluded.verdict_id, ''), reppo_evals.verdict_id),
          status = excluded.status,
@@ -283,7 +287,9 @@ export class SqlStore {
          credits_charged = coalesce(excluded.credits_charged, reppo_evals.credits_charged),
          latency_ms = coalesce(excluded.latency_ms, reppo_evals.latency_ms),
          completed_at = coalesce(excluded.completed_at, reppo_evals.completed_at),
-         last_polled_at = coalesce(excluded.last_polled_at, reppo_evals.last_polled_at)`,
+         last_polled_at = coalesce(excluded.last_polled_at, reppo_evals.last_polled_at),
+         confidence = coalesce(excluded.confidence, reppo_evals.confidence),
+         rubric = coalesce(excluded.rubric, reppo_evals.rubric)`,
       [
         r.evalId,
         r.verdictId || null,
@@ -298,6 +304,8 @@ export class SqlStore {
         r.createdAt,
         r.completedAt ?? null,
         r.lastPolledAt ?? null,
+        r.confidence ?? null,
+        r.rubric ? JSON.stringify(r.rubric) : null,
       ],
     );
     return (await this.getReppo(r.evalId)) ?? r;
@@ -317,12 +325,52 @@ export class SqlStore {
       [evalId, effect],
     );
     if (claimed.length === 0) return (await this.getReppo(evalId))?.trustEffect ?? "unchanged";
+    const before = await this.db.query<{ trust: unknown }>(
+      "select trust from observations where verdict_id = $1 order by created_at desc limit 1",
+      [verdictId],
+    );
     if (effect === "boosted") {
       await this.db.query("update observations set trust = least(1.2, trust * 1.15) where verdict_id = $1", [verdictId]);
     } else if (effect === "reduced") {
       await this.db.query("update observations set trust = greatest(0.05, trust * 0.5) where verdict_id = $1", [verdictId]);
     }
+    const after = await this.db.query<{ trust: unknown }>(
+      "select trust from observations where verdict_id = $1 order by created_at desc limit 1",
+      [verdictId],
+    );
+    await this.db.query("update reppo_evals set trust_before = $2, trust_after = $3 where eval_id = $1", [
+      evalId,
+      num(before[0]?.trust),
+      num(after[0]?.trust),
+    ]);
     return effect;
+  }
+
+  /**
+   * For evals scored before trust_before/after were recorded: read the current trust
+   * of the scored confirmation and undo the known rule (x1.15 or x0.5) to get the
+   * weight before. Skipped when the weight sits on a clamp (0.05 or 1.2).
+   */
+  async backfillReppoTrust(evalId: string, verdictId: string, effect: string): Promise<void> {
+    await this.init();
+    const rows = await this.db.query<{ trust: unknown }>(
+      "select trust from observations where verdict_id = $1 order by created_at desc limit 1",
+      [verdictId],
+    );
+    const after = num(rows[0]?.trust);
+    if (after == null) return;
+    let before: number | null = after;
+    if (effect === "boosted") before = after >= 1.2 ? null : after / 1.15;
+    if (effect === "reduced") before = after <= 0.05 ? null : after * 2;
+    await this.db.query(
+      "update reppo_evals set trust_before = $2, trust_after = $3 where eval_id = $1 and trust_after is null",
+      [evalId, before, after],
+    );
+  }
+
+  async setReppoLatency(evalId: string, ms: number): Promise<void> {
+    await this.init();
+    await this.db.query("update reppo_evals set latency_ms = $2 where eval_id = $1", [evalId, Math.round(ms)]);
   }
 
   async getReppo(evalId: string): Promise<ReppoRecord | undefined> {

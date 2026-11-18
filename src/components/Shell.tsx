@@ -37,6 +37,7 @@ export function Shell({ demo, onDemo, children }: { demo: boolean; onDemo: (v: b
         <nav className="tabs" aria-label="Primary">
           <NavLink to="/" end>Check</NavLink>
           <NavLink to="/board">Board</NavLink>
+          <NavLink to="/reppo">Reppo</NavLink>
           <NavLink to="/how">How it works</NavLink>
           <NavLink to="/metrics">Metrics</NavLink>
         </nav>
@@ -55,7 +56,7 @@ export function Shell({ demo, onDemo, children }: { demo: boolean; onDemo: (v: b
             Kenya), fuel regulators and price surveys (EPRA, ANP, RAC, oil marketing companies in India) and dated press reports.
             They are national, regional or city averages, not live stall or pump prices, and every amount stays in its own
             currency. Confirmed payments from people nearby move the range over time. The Fair Price engine sets the range and
-            verdict, SERV Reasoning by OpenServ explains it, and Reppo's Eval Router scores each confirmed check.
+            verdict, SERV Reasoning by OpenServ explains it, and Reppo's Eval Router independently judges each confirmed live check, which sets how much that price counts.
           </p>
         </details>
       </footer>

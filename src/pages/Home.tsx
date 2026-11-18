@@ -1,10 +1,12 @@
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
-import { useState } from "react";
-import { money, type Catalog, type PublicVerdict } from "../api";
+import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
+import { api, money, type Catalog, type PublicVerdict, type ReppoFeed } from "../api";
 import { countryOf, itemLabel } from "../catalog";
 import { CheckForm, type Preset } from "../components/CheckForm";
 import { HowItWorks } from "../components/HowItWorks";
 import { Mascot, mascotCaptions, type MascotMood } from "../components/Mascot";
+import { ReppoMark } from "../components/Reppo";
 import { VerdictCard, VerdictSkeleton } from "../components/VerdictCard";
 import { useWide } from "../useWide";
 
@@ -73,6 +75,13 @@ export function Home({
   const mood: MascotMood = busy ? "think" : verdict ? verdict.label : "idle";
   const local = EXAMPLES[country];
   const examples = local ?? [EXAMPLES.KE[0], EXAMPLES.GB[0], EXAMPLES.US[0], EXAMPLES.NG[0]];
+  const [reppo, setReppo] = useState<ReppoFeed["totals"] | null>(null);
+  useEffect(() => {
+    api
+      .reppoFeed(false)
+      .then((f) => setReppo(f.totals))
+      .catch(() => setReppo(null));
+  }, []);
 
   return (
     <>
@@ -82,6 +91,9 @@ export function Home({
           <div className="hero-copy">
             <h1 id="hero-title">Is this price fair?</h1>
             <p className="lede">A fair price check for anything, anywhere</p>
+            <p className="hero-reppo">
+              <ReppoMark /> Every confirmed price is judged by Reppo's independent evaluators before it shapes anyone's range
+            </p>
             <p className="speech" aria-live="polite">
               {mascotCaptions[mood]}
             </p>
@@ -169,6 +181,20 @@ export function Home({
           </AnimatePresence>
         </div>
       </div>
+
+      {reppo && reppo.completed > 0 ? (
+        <Link to="/reppo" className="reppo-strip">
+          <span className="reppo-strip-mark">
+            <ReppoMark size={22} />
+          </span>
+          <span className="reppo-strip-text">
+            <strong>Reppo has judged {reppo.completed} live checks</strong> in {reppo.countries}{" "}
+            {reppo.countries === 1 ? "country" : "countries"}. Average score {reppo.averageScore}, best {reppo.bestScore}. {reppo.boosted} {reppo.boosted === 1 ? "confirmation now counts" : "confirmations now count"} more,{" "}
+            {reppo.reduced} {reppo.reduced === 1 ? "counts" : "count"} less
+          </span>
+          <span className="reppo-strip-go">See the feed</span>
+        </Link>
+      ) : null}
 
       <HowItWorks compact />
     </>

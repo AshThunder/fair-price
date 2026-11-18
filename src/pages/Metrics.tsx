@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { Link } from "react-router-dom";
 import { api, CATEGORY_LABEL, type Metrics, type ScoreBlock } from "../api";
 import { Mascot } from "../components/Mascot";
 
@@ -171,7 +172,12 @@ export function MetricsPage({ demo }: { demo: boolean }) {
       </article>
 
       <article className="card" aria-labelledby="m-reppo">
-        <h2 id="m-reppo" className="section-title">Reppo scores on real checks</h2>
+        <div className="how-head">
+          <h2 id="m-reppo" className="section-title">Reppo scores on real checks</h2>
+          <Link to="/reppo" className="how-more">
+            Open the Reppo feed
+          </Link>
+        </div>
         <p className="muted small">
           Each confirmed payment on a live check is sent to the Reppo Eval Router with its evidence. {data.reppo.completed} scored so far, median{" "}
           {data.reppo.medianScore ?? "n/a"}. Capped at {data.reppo.dailyCap} evals a day
@@ -203,7 +209,7 @@ export function MetricsPage({ demo }: { demo: boolean }) {
                       e.route ? `route ${e.route}` : null,
                       e.latencyMs ? `${Math.round(e.latencyMs / 1000)} s` : null,
                       e.creditsCharged ? `${e.creditsCharged} credits` : null,
-                      e.trustEffect ? `trust ${e.trustEffect}` : null,
+                      e.trustEffect === "boosted" ? "counts 15% more" : e.trustEffect === "reduced" ? "counts half" : e.trustEffect === "unchanged" ? "weight kept" : null,
                     ]
                       .filter(Boolean)
                       .join(" · ")}
