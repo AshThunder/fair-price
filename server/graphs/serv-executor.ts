@@ -88,7 +88,7 @@ export class ServExecutor implements GraphExecutor {
 }
 
 async function runPrice(input: PriceInput, started: number): Promise<GraphRunResult<PriceOutput>> {
-  const payload = pricePayload(input);
+  const payload = priceGraphInput(input);
   const call = await callGraph(priceGraphId(), payload);
   const parsed = parsePrice(call.output);
   const output = toPriceOutput(input, parsed);
@@ -99,17 +99,17 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
   const store = await getStore();
   const stored = await store.getVerdict(input.verdictId);
   const device = await store.getDevice(input.deviceHash);
-  const payload = {
+  const payload = trustGraphInput({
     paymentId: input.verdictId,
     contributorId: input.deviceHash,
     reportedPrice: stored?.quote ?? input.price,
-    paidPrice: input.price,
+    confirmedPaidPrice: input.price,
     currency: input.currency,
     currentTrust: device.trust,
     confirmerId: input.deviceHash,
     processedPaymentIds: input.observations.filter((o) => o.deviceHash === input.deviceHash).map((o) => o.id).slice(0, 20),
     medianPrice: stored?.code.range.mid ?? null,
-  };
+  });
   const call = await callGraph(trustGraphId(), payload);
   const parsed = parseTrust(call.output);
   const gated = await runGate(input);
@@ -139,25 +139,93 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
   return { output, log: successLog("trust-loop", call, started, parsed.accepted ? "accepted" : "rejected") };
 }
 
-function pricePayload(input: PriceInput) {
-  const comparables: Array<{ price: number; trust: number }> = [];
+/** Exact key set for graph gr_7b823db3542c8bb5. No other properties. */
+export const PRICE_GRAPH_KEYS = [
+  "itemDescription",
+  "quotedPrice",
+  "currency",
+  "country",
+  "priceTagPhotoText",
+  "comparables",
+] as const;
+
+/** Exact key set for each comparable. The hosted graph uses trustWeight, not trust. */
+export const PRICE_COMPARABLE_KEYS = ["price", "trustWeight"] as const;
+
+/** Exact key set for graph gr_aa29224be772b677. No other properties. */
+export const TRUST_GRAPH_KEYS = [
+  "paymentId",
+  "contributorId",
+  "reportedPrice",
+  "confirmedPaidPrice",
+  "currency",
+  "currentTrust",
+  "confirmerId",
+  "processedPaymentIds",
+  "medianPrice",
+] as const;
+
+export interface PriceGraphComparable {
+  price: number;
+  trustWeight: number;
+}
+
+export interface PriceGraphInput {
+  itemDescription: string;
+  quotedPrice: number;
+  currency: string;
+  country: string;
+  priceTagPhotoText: string | null;
+  comparables: PriceGraphComparable[];
+}
+
+export interface TrustGraphInput {
+  paymentId: string;
+  contributorId: string;
+  reportedPrice: number;
+  confirmedPaidPrice: number;
+  currency: string;
+  currentTrust: number;
+  confirmerId: string;
+  processedPaymentIds: string[];
+  medianPrice: number | null;
+}
+
+/** Build the hosted price-check input. Only the six allowed keys are present. */
+export function priceGraphInput(input: PriceInput): PriceGraphInput {
+  const comparables: PriceGraphComparable[] = [];
   for (const obs of input.observations) {
     if (obs.itemId !== input.item.id || obs.status !== "accepted") continue;
     if ((obs.currency ?? input.currency) !== input.currency) continue;
-    comparables.push({ price: obs.price, trust: obs.trust });
+    comparables.push({ price: obs.price, trustWeight: obs.trust });
   }
   for (const ref of input.refs) {
     if (ref.itemId !== input.item.id || ref.currency !== input.currency) continue;
     if (ref.areaId !== input.area.id && ref.areaId !== input.area.country) continue;
-    comparables.push({ price: ref.price, trust: 0.8 });
+    comparables.push({ price: ref.price, trustWeight: 0.8 });
   }
   return {
-    item: input.itemName,
-    quote: input.quote,
+    itemDescription: input.itemName,
+    quotedPrice: input.quote,
     currency: input.currency,
     country: input.area.country,
-    priceTagPhotoText: input.photoText?.trim() ? input.photoText : null,
+    priceTagPhotoText: input.photoText?.trim() || null,
     comparables: comparables.slice(0, 12),
+  };
+}
+
+/** Build the hosted trust-loop input. Only the nine allowed keys are present. */
+export function trustGraphInput(fields: TrustGraphInput): TrustGraphInput {
+  return {
+    paymentId: fields.paymentId,
+    contributorId: fields.contributorId,
+    reportedPrice: fields.reportedPrice,
+    confirmedPaidPrice: fields.confirmedPaidPrice,
+    currency: fields.currency,
+    currentTrust: fields.currentTrust,
+    confirmerId: fields.confirmerId,
+    processedPaymentIds: fields.processedPaymentIds,
+    medianPrice: fields.medianPrice,
   };
 }
 
@@ -281,7 +349,7 @@ async function callGraph(model: string, payload: unknown): Promise<ServCall> {
   }
   const raw = await response.text();
   if (!response.ok) {
-    const message = /"message"\s*:\s*"([^"]{0,180})/.exec(raw)?.[1];
+    const message = /"message"\s*:\s*"([^"]{0,1200})/.exec(raw)?.[1];
     throw new Error(message ? `SERV returned HTTP ${response.status}: ${message}` : `SERV returned HTTP ${response.status}.`);
   }
   let body: Record<string, unknown>;
@@ -432,7 +500,7 @@ function stepStatus(value: unknown): NodeStatus {
 }
 
 async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown, started: number): Promise<GraphRunResult<T>> {
-  const message = err instanceof Error && err.message ? err.message.slice(0, 500) : "SERV was unavailable.";
+  const message = err instanceof Error && err.message ? err.message.slice(0, 1500) : "SERV was unavailable.";
   setPlainAgents(true);
   try {
     const local = await localGraphExecutor.run<T>(graph, input);

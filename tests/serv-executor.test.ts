@@ -2,10 +2,22 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 // fetch is stubbed per test; the real one is restored by unstub.
 import { chooseExecutor } from "../server/graphs/index.js";
 import { priceCheckGraph, type PriceOutput } from "../server/graphs/price-check.js";
-import { ServExecutor, priceGraphId, trustGraphId } from "../server/graphs/serv-executor.js";
+import {
+  PRICE_COMPARABLE_KEYS,
+  PRICE_GRAPH_KEYS,
+  TRUST_GRAPH_KEYS,
+  ServExecutor,
+  priceGraphId,
+  priceGraphInput,
+  trustGraphId,
+  trustGraphInput,
+} from "../server/graphs/serv-executor.js";
+import { labelFromOutcome } from "../server/graphs/outcomes.js";
 import { trustLoopGraph, type TrustOutput } from "../server/graphs/trust-loop.js";
 import { getSeed } from "../server/store.js";
 import { itemName as itemNameFor, itemUnit } from "../shared/geo.js";
+import type { Observation } from "../shared/types.js";
+import type { PriceInput } from "../server/graphs/price-types.js";
 
 afterEach(() => {
   vi.unstubAllGlobals();
@@ -15,7 +27,7 @@ afterEach(() => {
   process.env.FAIRPRICE_GRAPH_EXECUTOR = "local";
 });
 
-function priceInput(quote = 1905.43) {
+function priceInput(quote = 1905.43): PriceInput {
   const seed = getSeed();
   const area = seed.areas.find((a) => a.id === "NG")!;
   const item = seed.items.find((i) => i.id === "rice-local")!;
@@ -81,7 +93,14 @@ describe("ServExecutor", () => {
       const body = JSON.parse(String(init.body));
       expect(body.model).toBe("gr_7b823db3542c8bb5");
       expect(body.stream).toBe(false);
-      expect(JSON.parse(body.instructions).item).toBe("Local short-grained rice");
+      const payload = JSON.parse(body.instructions) as Record<string, unknown>;
+      expect(Object.keys(payload).sort()).toEqual([...PRICE_GRAPH_KEYS].sort());
+      expect(payload.itemDescription).toBe("Local short-grained rice");
+      expect(payload.quotedPrice).toBe(1905.43);
+      expect(payload.currency).toBe("NGN");
+      expect(payload.country).toBe("NG");
+      expect(payload.priceTagPhotoText).toBe(null);
+      expect(Array.isArray(payload.comparables)).toBe(true);
       expect(String(init.headers && (init.headers as Record<string, string>).Authorization)).toBe("Bearer test-key");
       const text = JSON.stringify({
         verdict: "fair",
@@ -111,12 +130,21 @@ describe("ServExecutor", () => {
 
   it("maps a trust-loop response onto the saved confirmation", async () => {
     process.env.SERV_API_KEY = "test-key";
-    vi.stubGlobal("fetch", vi.fn(async () => jsonResponse({
-      id: "resp_trust_1",
-      output_text: JSON.stringify({ accepted: true, reppoScore: 0.988, oldTrust: 0.5, newTrust: 0.5305 }),
-      usage: { input_tokens: 40, output_tokens: 10, cost: 0.0003 },
-    })));
+    const fetchMock = vi.fn(async (_url: string, init: RequestInit) => {
+      const payload = JSON.parse(String(JSON.parse(String(init.body)).instructions)) as Record<string, unknown>;
+      expect(Object.keys(payload).sort()).toEqual([...TRUST_GRAPH_KEYS].sort());
+      expect(payload.paymentId).toBe("v-serv-exec");
+      expect(payload.confirmedPaidPrice).toBe(1900);
+      expect(payload.currency).toBe("NGN");
+      return jsonResponse({
+        id: "resp_trust_1",
+        output_text: JSON.stringify({ accepted: true, reppoScore: 0.988, oldTrust: 0.5, newTrust: 0.5305 }),
+        usage: { input_tokens: 40, output_tokens: 10, cost: 0.0003 },
+      });
+    });
+    vi.stubGlobal("fetch", fetchMock);
     const { output, log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, trustInput());
+    expect(fetchMock).toHaveBeenCalledOnce();
     expect(output.reppoState).toBe("checked");
     expect(output.score).toBe(0.988);
     expect(output.trustBefore).toBe(0.5);
@@ -170,6 +198,74 @@ describe("ServExecutor", () => {
     const { log } = await new ServExecutor().run<PriceOutput>(priceCheckGraph, priceInput());
     expect(log.executor).toBe("fallback");
     expect(log.error).toMatch(/malformed/);
+  });
+
+
+  it("maps SERV verdict enums onto the app labels", () => {
+    expect(labelFromOutcome("fair")).toBe("fair");
+    expect(labelFromOutcome("too_high")).toBe("high");
+    expect(labelFromOutcome("suspiciously_low")).toBe("low");
+    expect(labelFromOutcome("not_sure_yet")).toBe("uncertain");
+  });
+
+  it("emits only the hosted price-check keys, with trustWeight on comparables", () => {
+    const input = priceInput();
+    input.photoText = "  N2000 / 1kg  ";
+    const observation: Observation = {
+      id: "obs-1",
+      itemId: "rice-local",
+      areaId: "NG",
+      price: 1850,
+      currency: "NGN",
+      unit: "1 kg",
+      source: "typed",
+      status: "accepted",
+      trust: 0.7,
+      deviceHash: "dev-1",
+      createdAt: "2026-12-01T00:00:00.000Z",
+    };
+    input.observations = [observation];
+    const payload = priceGraphInput(input);
+    expect(Object.keys(payload)).toEqual([...PRICE_GRAPH_KEYS]);
+    expect(payload).toEqual({
+      itemDescription: "Local short-grained rice",
+      quotedPrice: 1905.43,
+      currency: "NGN",
+      country: "NG",
+      priceTagPhotoText: "N2000 / 1kg",
+      comparables: expect.arrayContaining([{ price: 1850, trustWeight: 0.7 }]),
+    });
+    for (const row of payload.comparables) {
+      expect(Object.keys(row)).toEqual([...PRICE_COMPARABLE_KEYS]);
+      expect("trust" in row).toBe(false);
+    }
+    expect(JSON.stringify(payload)).not.toMatch(/"trust":/);
+  });
+
+  it("emits only the hosted trust-loop keys", () => {
+    const payload = trustGraphInput({
+      paymentId: "v-1",
+      contributorId: "dev-1",
+      reportedPrice: 1905.43,
+      confirmedPaidPrice: 1850,
+      currency: "NGN",
+      currentTrust: 0.5,
+      confirmerId: "dev-1",
+      processedPaymentIds: ["obs-1"],
+      medianPrice: 1905.43,
+    });
+    expect(Object.keys(payload)).toEqual([...TRUST_GRAPH_KEYS]);
+    expect(payload).toEqual({
+      paymentId: "v-1",
+      contributorId: "dev-1",
+      reportedPrice: 1905.43,
+      confirmedPaidPrice: 1850,
+      currency: "NGN",
+      currentTrust: 0.5,
+      confirmerId: "dev-1",
+      processedPaymentIds: ["obs-1"],
+      medianPrice: 1905.43,
+    });
   });
 
   it("uses ServExecutor when a key is present and the local override is unset", () => {
