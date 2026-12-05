@@ -1,0 +1,64 @@
+{
+  "startedAt": "2026-12-05T12:10:30.216Z",
+  "checks": [
+    {
+      "graphRunId": "run-0cea7787-470d-42dd-b49a-8fbafa96ba96",
+      "label": "fair",
+      "country": "NG",
+      "currency": "NGN"
+    },
+    {
+      "graphRunId": "run-863c2685-1913-4ba5-bf3a-cbd08ea870d9",
+      "label": "too_high",
+      "country": "US",
+      "currency": "USD"
+    },
+    {
+      "graphRunId": "run-661d2890-1982-4489-8247-2e97a14c21b4",
+      "label": "suspiciously_low",
+      "country": "GB",
+      "currency": "GBP"
+    },
+    {
+      "graphRunId": "run-ca6ea754-dba1-4165-8839-533449ba1552",
+      "label": "fair",
+      "country": "BR",
+      "currency": "BRL"
+    },
+    {
+      "graphRunId": "run-81144598-e65c-4ac5-8cb9-0de64ff4af80",
+      "label": "not_sure_yet",
+      "country": "KE",
+      "currency": "KES"
+    }
+  ],
+  "photo": {
+    "graphRunId": "run-1fadca48-eb07-4f92-b9c1-3b69e66a3f06",
+    "amount": 1400,
+    "currencyGuess": "NGN"
+  },
+  "trust": {
+    "graphRunId": "run-58310977-ba89-4aec-be54-797ac1c869ed",
+    "score": 92,
+    "decision": "accept",
+    "trustBefore": 0.45,
+    "trustAfter": 0.5175,
+    "trustEffect": "boosted",
+    "nextRunId": "run-4e59f0b6-c2c1-4bcb-b94f-4e7b760dc43c",
+    "nextWeight": 0.5175
+  },
+  "finishedAt": "2026-12-05T12:10:33.178Z",
+  "log": [
+    "Graph 1 price-check",
+    "  run-0cea7787-470d-42dd-b49a-8fbafa96ba96  NG NGN  Local short-grained rice  fair  quote 1905.43",
+    "  run-863c2685-1913-4ba5-bf3a-cbd08ea870d9  US USD  Gasoline (regular)  too_high  quote 9.28",
+    "  run-661d2890-1982-4489-8247-2e97a14c21b4  GB GBP  Petrol (unleaded)  suspiciously_low  quote 0.64",
+    "  run-ca6ea754-dba1-4165-8839-533449ba1552  BR BRL  Petrol (gasolina comum)  fair  quote 6.51",
+    "  run-81144598-e65c-4ac5-8cb9-0de64ff4af80  KE KES  Hammock repair  not_sure_yet",
+    "Price-tag photo",
+    "  run-1fadca48-eb07-4f92-b9c1-3b69e66a3f06  read 1400 NGN from tests/fixtures/tag-tomatoes-synthetic.png",
+    "Graph 2 trust-loop, simulated Reppo score",
+    "  run-58310977-ba89-4aec-be54-797ac1c869ed  Reppo 92 accept  trust 0.45 -> 0.5175 (boosted)",
+    "  run-4e59f0b6-c2c1-4bcb-b94f-4e7b760dc43c  next price-check weight 0.5175"
+  ]
+}

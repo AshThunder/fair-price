@@ -111,6 +111,7 @@ export interface ReppoFeed {
     countries: number;
   };
   evals: ReppoFeedEval[];
+  graphRuns?: GraphRunView[];
 }
 
 export interface PublicVerdict {
@@ -172,6 +173,31 @@ export interface ScoreBlock {
   mape: number | null;
 }
 
+export interface GraphRunStep {
+  nodeId: string;
+  kind: "script" | "decision" | "agent";
+  model: string | null;
+  durationMs: number;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  estimatedCostUsd: number | null;
+  status: "ok" | "fallback" | "error" | "skipped" | string;
+  error: string | null;
+  note: string | null;
+  outcome: string | null;
+}
+
+export interface GraphRunView {
+  id: string;
+  graphId: string;
+  status: "ok" | "fallback" | "error" | string;
+  startedAt: string;
+  durationMs: number;
+  fallback: boolean;
+  error: string | null;
+  nodes: GraphRunStep[];
+}
+
 export interface Metrics {
   generatedAt: string;
   demo: boolean;
@@ -229,6 +255,7 @@ export interface Metrics {
     }>;
   };
   live: { checks: number; paidConfirms: number; acceptedConfirms: number; quarantined: number; rejected: number };
+  graphRuns?: GraphRunView[];
 }
 
 async function json<T>(path: string, init?: RequestInit): Promise<T> {

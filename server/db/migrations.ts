@@ -128,4 +128,21 @@ alter table reppo_evals add column if not exists trust_before double precision;
 alter table reppo_evals add column if not exists trust_after double precision;
 `,
   },
+  {
+    // Recent SERV graph runs: one row per execution, nodes and cost live in data.
+    version: "004_graph_runs",
+    sql: `
+create table if not exists graph_runs (
+  id text primary key,
+  graph_id text not null,
+  status text not null,
+  started_at timestamptz not null default now(),
+  duration_ms integer not null default 0,
+  fallback boolean not null default false,
+  error text,
+  data jsonb not null
+);
+create index if not exists graph_runs_started_idx on graph_runs (started_at desc);
+`,
+  },
 ];

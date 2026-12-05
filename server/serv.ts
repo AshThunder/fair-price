@@ -45,7 +45,7 @@ export function plainWords(text: string): string {
     .replace(/\bcode verdict\b/gi, "verdict");
 }
 
-function parseJudgment(raw: string, fallback: CodeVerdict, item: Item): ServJudgment | null {
+export function parseJudgment(raw: string, fallback: CodeVerdict, item: Item): ServJudgment | null {
   const start = raw.indexOf("{");
   const end = raw.lastIndexOf("}");
   if (start < 0 || end <= start) return null;
@@ -72,7 +72,7 @@ function parseJudgment(raw: string, fallback: CodeVerdict, item: Item): ServJudg
   }
 }
 
-interface JudgeArgs {
+export interface JudgeArgs {
   item: Item;
   area: Area;
   quote: number;
@@ -82,16 +82,73 @@ interface JudgeArgs {
   unit?: string;
 }
 
-async function judgeOnce(args: JudgeArgs): Promise<ServJudgment> {
+export interface ServCompletion {
+  content: string;
+  model: string;
+  promptTokens: number | null;
+  completionTokens: number | null;
+}
+
+function tokenCount(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+/** One chat completion on the provider the app already uses. Model is chosen by the caller. */
+export async function completeServ(args: {
+  model: string;
+  system: string;
+  user: string;
+  timeoutMs?: number;
+  signal?: AbortSignal;
+}): Promise<ServCompletion> {
   const key = servKey();
   if (!key) throw new ServUnavailableError("SERV key is not configured.");
+  const timeout = args.timeoutMs ?? Number(process.env.SERV_TIMEOUT_MS ?? "30000");
+  const signal = args.signal ? AbortSignal.any([args.signal, AbortSignal.timeout(timeout)]) : AbortSignal.timeout(timeout);
+  const response = await fetch(ENDPOINT, {
+    method: "POST",
+    signal,
+    headers: {
+      Authorization: `Bearer ${key}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({
+      model: args.model,
+      // gpt-5.x reasoning models reject a custom temperature, and SERV requires a system message.
+      reasoning_effort: "low",
+      messages: [
+        { role: "system", content: args.system },
+        { role: "user", content: args.user },
+      ],
+    }),
+  });
+  if (!response.ok) {
+    const detail = await response.text().catch(() => "");
+    const message = /"message"\s*:\s*"([^"]{0,200})/.exec(detail)?.[1];
+    console.warn(`SERV HTTP ${response.status}${message ? `: ${message}` : ""}`);
+    throw new ServUnavailableError(`SERV returned HTTP ${response.status}.`);
+  }
+  const body = (await response.json()) as {
+    choices?: Array<{ message?: { content?: string } }>;
+    usage?: { prompt_tokens?: number; completion_tokens?: number; input_tokens?: number; output_tokens?: number };
+  };
+  return {
+    content: body.choices?.[0]?.message?.content ?? "",
+    model: args.model,
+    promptTokens: tokenCount(body.usage?.prompt_tokens ?? body.usage?.input_tokens),
+    completionTokens: tokenCount(body.usage?.completion_tokens ?? body.usage?.output_tokens),
+  };
+}
 
+/** Facts shared by every judgment call. The code band stays the authority. */
+export function buildJudgeUser(args: JudgeArgs): string {
   const { item, area, quote, code } = args;
   const cur = area.currency;
   const fmt = (n: number) => money(n, cur, localeFor(area.country));
   const r = (n: number | null | undefined) => (typeof n === "number" ? fmt(n) : "none");
   const evidence = code.range.points.map((p) => `${p.id}: ${p.kind} ${fmt(p.price)} — ${p.label}`).join("\n");
-  const user = [
+  return [
     `Item: ${args.itemName ?? item.name} (${item.id}), unit ${args.unit ?? item.unit}, category ${item.category}${item.custom ? ", typed by the shopper" : ""}.`,
     `Country: ${countryName(area.country)} (${area.country}). Currency: ${cur}.`,
     `Area: ${area.name} (${area.id}), kind ${area.kind}.`,
@@ -103,38 +160,13 @@ async function judgeOnce(args: JudgeArgs): Promise<ServJudgment> {
     `Evidence pack:`,
     evidence || "(none)",
   ].join("\n");
+}
 
-  const response = await fetch(ENDPOINT, {
-    method: "POST",
-    signal: AbortSignal.timeout(Number(process.env.SERV_TIMEOUT_MS ?? "30000")),
-    headers: {
-      Authorization: `Bearer ${key}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({
-      model: MODEL,
-      // gpt-5.x reasoning models reject a custom temperature, and SERV requires a system message.
-      reasoning_effort: "low",
-      messages: [
-        { role: "system", content: SYSTEM },
-        { role: "user", content: user },
-      ],
-    }),
-  });
-
-  if (!response.ok) {
-    const detail = await response.text().catch(() => "");
-    const message = /"message"\s*:\s*"([^"]{0,200})/.exec(detail)?.[1];
-    console.warn(`SERV HTTP ${response.status}${message ? `: ${message}` : ""}`);
-    throw new ServUnavailableError(`SERV returned HTTP ${response.status}.`);
-  }
-  const body = (await response.json()) as {
-    choices?: Array<{ message?: { content?: string } }>;
-  };
-  const content = body.choices?.[0]?.message?.content ?? "";
-  const parsed = parseJudgment(content, code, item);
+async function judgeOnce(args: JudgeArgs): Promise<ServJudgment> {
+  const done = await completeServ({ model: MODEL, system: SYSTEM, user: buildJudgeUser(args) });
+  const parsed = parseJudgment(done.content, args.code, args.item);
   if (!parsed) {
-    console.warn(`SERV unreadable judgment: ${JSON.stringify(content.slice(0, 400))}`);
+    console.warn(`SERV unreadable judgment: ${JSON.stringify(done.content.slice(0, 400))}`);
     throw new ServUnavailableError("SERV returned an unreadable judgment.");
   }
   return parsed;

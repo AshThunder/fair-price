@@ -41,6 +41,52 @@ Plain-text version:
                                                                             /metrics
 ```
 
+## Reasoning graphs
+
+The check and the payment loop are two graphs. Each step is a node with a zod input schema and a zod output schema. A local runner (`LocalGraphExecutor`) runs them in order, checks every edge, and writes an execution log. `GraphExecutor` is the seam: `ServExecutor` is present but not wired, so the same definitions can move to the SERV console later without rewriting the route or the bot.
+
+```mermaid
+flowchart TD
+  subgraph G1[Graph 1 price-check]
+    V[validate quote and currency<br/>script] --> R[weighted-median range<br/>script]
+    R --> D{verdict<br/>decision}
+    D -->|fair| E[explainer<br/>agent gpt-5.4]
+    D -->|too_high| E
+    D -->|suspiciously_low| E
+    D -->|not_sure_yet| E
+    E --> T[tipster<br/>agent gpt-5.4-mini]
+  end
+  subgraph G2[Graph 2 trust-loop]
+    P[confirmed payment] --> G[anti-gaming gate<br/>script]
+    G --> S[Reppo eval score<br/>script]
+    S --> U[trust update<br/>script]
+  end
+  T --> Card[Verdict card]
+  Card --> P
+  U -->|confirmation weight| R
+```
+
+| Node | Graph | Kind | Model | Why that size |
+| --- | --- | --- | --- | --- |
+| validate | price-check | script | — | A quote and a currency are a gate, not a judgment |
+| range | price-check | script | — | The weighted median is already deterministic engine code |
+| verdict | price-check | decision | — | Exactly four outcomes. Rules today, a SERV JEV decision node later |
+| explainer | price-check | agent | `gpt-5.4` | Plain-words explanation and a price-tag reading need the larger model |
+| tipster | price-check | agent | `gpt-5.4-mini` | One haggling sentence plus a quality check is a small job |
+| anti-gaming | trust-loop | script | — | Duplicate window and outlier rules are code |
+| reppo-score | trust-loop | script | — | Existing Reppo Eval Router call, not our model |
+| trust-update | trust-loop | script | — | Writes the weight graph 1 reads on the next range |
+
+`FAIRPRICE_EXPLAINER_MODEL` and `FAIRPRICE_TIPSTER_MODEL` override the model names. Both still call the OpenServ inference API the app already uses. Demo mode does not call a model. If the executor or an agent times out or errors, the shopper still gets the range and the rule verdict (`not_sure_yet` when there is no usable band), and the run log records the failure. Recent logs, with per-step duration and estimated cost, are on `/metrics` and `/reppo`.
+
+### What is left once SERV console access exists
+
+1. Implement `ServExecutor.run` so it submits these graph definitions (node id, kind, model, schemas) to the SERV console and maps the SERV run log back onto `GraphRunResult`.
+2. Register `verdict` as a JEV decision node with the four outcomes `fair`, `too_high`, `suspiciously_low`, `not_sure_yet`. Keep the current rules as the decision expression until that node is live.
+3. Point `explainer` and `tipster` at SERV-hosted agents, still with `gpt-5.4` and `gpt-5.4-mini` (or whatever the console lists at those sizes).
+4. Set `FAIRPRICE_GRAPH_EXECUTOR=serv`. `LocalGraphExecutor` stays the fallback when SERV is down.
+5. Pass SERV's token counts through the log. The cost column already renders them. No new key and no change to the HTTP or Telegram routes.
+
 Details:
 
 - **Engine.** Weighted-median range from dated public anchors plus accepted confirmations, all in one currency. Fallback stays inside the country: city, then region, then the whole country, then "not sure yet". 15% fair band, outlier quarantine, a 24-hour same-device duplicate window, and device trust that grows with accepted confirmations and drops with quarantined ones.
@@ -140,7 +186,7 @@ All runtime state lives in SQL: checks (`verdicts`), confirmed prices (`observat
 
 - **Postgres** when `DATABASE_URL` or `POSTGRES_URL` is set (any hosted Postgres, for example Neon or Supabase). Nothing is provisioned by this repo.
 - **PGlite** (embedded Postgres in WebAssembly) otherwise, stored in `data/.pglite`. On Vercel without a database URL it falls back to memory, and `/api/health` reports `durable: false`.
-- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals. `003_reppo_detail` adds Reppo's evaluator agreement, rubric scores and the confirmation's weight before and after each score.
+- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals. `003_reppo_detail` adds Reppo's evaluator agreement, rubric scores and the confirmation's weight before and after each score. `004_graph_runs` stores recent price-check and trust-loop execution logs.
 - The duplicate check is a single atomic `INSERT … ON CONFLICT … WHERE` so two fast confirmations from one device cannot both count.
 - `npm run db:inspect` prints row counts and the latest evals (stop the server first when using PGlite, which is single-process).
 
@@ -173,7 +219,9 @@ Honest limits: Nigeria's 73 cases and numbers are unchanged from the Nigeria-onl
 
 ## Checks you can run
 
-- `npm test`: engine, API, database, benchmark, SERV client, OCR parser, and Telegram handler tests (in-memory store, no keys)
+- `npm test`: engine, API, database, benchmark, SERV client, OCR parser, graph runner, and Telegram handler tests (in-memory store, no keys)
+- `npm run graphs:e2e`: local graph 1 checks in several currencies, one price-tag photo, all four verdicts, and a simulated graph 2 payment (no SERV or Reppo credits). Writes `reports/graphs-e2e.json`
+- `npm run graphs:capture`: dev-only screen recording of a check and the execution log (needs a built app and Chrome)
 - `npm run e2e:live`: one live check through SERV, one paid confirmation to Reppo (spends one eval), polls it, and writes `reports/e2e-live.json`
 - `npm run e2e:telegram`: `getMe` on the bot token, then synthetic updates through the webhook route with a captured sender (nobody is messaged)
 - `npm run telegram:transcript`: runs the real handler on a synthetic conversation and writes `reports/telegram-transcript.json` for the demo video

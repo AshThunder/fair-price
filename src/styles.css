@@ -529,6 +529,36 @@ details[open] > summary::before { transform: rotate(45deg); }
   .metric-bars { gap: 32px; }
 }
 
+.graph-run { display: grid; gap: 6px; margin-top: 14px; }
+.graph-run-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: baseline; }
+.graph-run-title { margin: 0; font-size: 1.05rem; display: flex; gap: 8px; align-items: center; }
+.graph-run-error { margin: 0; }
+.graph-run-id { margin: 0; overflow-wrap: anywhere; }
+.graph-caption { text-align: left; font-weight: 700; margin-bottom: 6px; }
+.graph-scroll {
+  overflow: auto;
+  max-inline-size: 100%;
+  container-type: inline-size;
+}
+@media (width >= 700px) {
+  .graph-scroll { max-block-size: min(420px, 70vh); }
+}
+.graph-steps { width: 100%; border-collapse: separate; border-spacing: 0; font-size: 0.85rem; }
+.graph-steps th, .graph-steps td { text-align: left; padding: 8px 10px 8px 0; border-bottom: 2px solid #eadcb8; white-space: nowrap; }
+.graph-steps thead th { position: sticky; inset-block-start: 0; background: var(--paper); z-index: 1; font-size: 0.8rem; color: var(--muted); }
+.graph-steps tbody th { position: sticky; inset-inline-start: 0; background: var(--paper); }
+.graph-earlier { margin-top: 8px; }
+@container (width < 640px) {
+  .graph-steps, .graph-steps thead, .graph-steps tbody, .graph-steps tr, .graph-steps th, .graph-steps td { display: block; }
+  .graph-steps thead { display: none; }
+  .graph-steps tr {
+    border: var(--outline); border-radius: var(--r-md); padding: 8px 10px; margin-block-end: 10px; background: #fff;
+  }
+  .graph-steps th, .graph-steps td { border: 0; padding: 2px 0; white-space: normal; position: static; background: transparent; }
+  .graph-steps tbody th { font-size: 1rem; }
+  .graph-steps td::before { content: attr(data-label) ": "; font-weight: 700; }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition: none !important; scroll-behavior: auto !important; }
 }
