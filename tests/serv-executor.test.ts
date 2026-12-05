@@ -81,7 +81,7 @@ describe("ServExecutor", () => {
       const body = JSON.parse(String(init.body));
       expect(body.model).toBe("gr_7b823db3542c8bb5");
       expect(body.stream).toBe(false);
-      expect(JSON.parse(body.instructions).item).toBe("Local short-grained rice");
+      expect(JSON.parse(body.instructions).itemDescription).toBe("Local short-grained rice");
       expect(String(init.headers && (init.headers as Record<string, string>).Authorization)).toBe("Bearer test-key");
       const text = JSON.stringify({
         verdict: "fair",

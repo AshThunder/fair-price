@@ -103,7 +103,7 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     paymentId: input.verdictId,
     contributorId: input.deviceHash,
     reportedPrice: stored?.quote ?? input.price,
-    paidPrice: input.price,
+    confirmedPaidPrice: input.price,
     currency: input.currency,
     currentTrust: device.trust,
     confirmerId: input.deviceHash,
@@ -152,8 +152,8 @@ function pricePayload(input: PriceInput) {
     comparables.push({ price: ref.price, trust: 0.8 });
   }
   return {
-    item: input.itemName,
-    quote: input.quote,
+    itemDescription: input.itemName,
+    quotedPrice: input.quote,
     currency: input.currency,
     country: input.area.country,
     priceTagPhotoText: input.photoText?.trim() ? input.photoText : null,
@@ -281,7 +281,7 @@ async function callGraph(model: string, payload: unknown): Promise<ServCall> {
   }
   const raw = await response.text();
   if (!response.ok) {
-    const message = /"message"\s*:\s*"([^"]{0,180})/.exec(raw)?.[1];
+    const message = /"message"\s*:\s*"([^"]{0,1200})/.exec(raw)?.[1];
     throw new Error(message ? `SERV returned HTTP ${response.status}: ${message}` : `SERV returned HTTP ${response.status}.`);
   }
   let body: Record<string, unknown>;
@@ -432,7 +432,7 @@ function stepStatus(value: unknown): NodeStatus {
 }
 
 async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown, started: number): Promise<GraphRunResult<T>> {
-  const message = err instanceof Error && err.message ? err.message.slice(0, 500) : "SERV was unavailable.";
+  const message = err instanceof Error && err.message ? err.message.slice(0, 1500) : "SERV was unavailable.";
   setPlainAgents(true);
   try {
     const local = await localGraphExecutor.run<T>(graph, input);
