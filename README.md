@@ -41,10 +41,50 @@ Plain-text version:
                                                                             /metrics
 ```
 
+## Reasoning graphs
+
+The check and the payment loop are two graphs. Each step is a node with a zod input schema and a zod output schema. A local runner (`LocalGraphExecutor`) runs them in order, checks every edge, and writes an execution log. When `OPENSERV_API_KEY` or `SERV_API_KEY` is set, live checks use `ServExecutor`, which calls the hosted graphs on `POST /v1/responses`. Demo mode stays on the local runner. If SERV errors or times out, the local graph answers and the log is marked fallback.
+
+```mermaid
+flowchart TD
+  subgraph G1[Graph 1 price-check]
+    V[validate quote and currency<br/>script] --> R[weighted-median range<br/>script]
+    R --> D{assign_verdict<br/>SERV JEV decision}
+    D -->|fair| E[explainer<br/>GPT-6-Luna]
+    D -->|too_high| E
+    D -->|suspiciously_low| E
+    D -->|not_sure_yet| E
+    E --> T[tipster and quality<br/>GPT-5.4 Nano]
+  end
+  subgraph G2[Graph 2 trust-loop]
+    P[confirmed payment] --> G[anti-gaming gate<br/>script]
+    G --> S[scorer<br/>GPT-5.4 Nano]
+    S --> U[trust update<br/>script]
+  end
+  T --> Card[Verdict card]
+  Card --> P
+  U -->|confirmation weight| R
+```
+
+| Node | Graph | Kind | Model | Why that size |
+| --- | --- | --- | --- | --- |
+| validate | price-check | script | — | A quote and a currency are a gate, not a judgment |
+| range | price-check | script | — | The weighted median is already deterministic engine code |
+| assign_verdict | price-check | decision | SERV JEV decision model | Four outcomes. The hosted graph decides; local rules answer only if SERV is down |
+| explainer | price-check | agent | GPT-6-Luna | Plain-words explanation and a price-tag reading |
+| tipster | price-check | agent | GPT-5.4 Nano | One haggling sentence and a quality check |
+| anti-gaming | trust-loop | script | — | Duplicate window and outlier rules stay in code |
+| scorer | trust-loop | agent | GPT-5.4 Nano | Scores the confirmation inside the hosted trust graph |
+| trust-update | trust-loop | script | — | Writes the weight graph 1 reads on the next range |
+
+Hosted graph ids default to `gr_7b823db3542c8bb5` (price check) and `gr_aa29224be772b677` (trust loop). Override them with `SERV_GRAPH_PRICE_CHECK` and `SERV_GRAPH_TRUST_LOOP`. `ServExecutor` posts the input JSON to `https://inference-api.openserv.ai/v1/responses` with `stream: false`. Demo mode does not call SERV. A SERV error or a timeout (15 seconds) runs the local graph, marks the log `fallback`, and still returns a verdict. Recent logs, with executor, response id, per-step duration and cost, are on `/metrics` and `/reppo`.
+
+`FAIRPRICE_GRAPH_EXECUTOR=local` forces the in-process runner even when a key is set. Unit tests do that. The local explainer and tipster, used only on that fallback path's plain-text branch, still know `FAIRPRICE_EXPLAINER_MODEL` and `FAIRPRICE_TIPSTER_MODEL`.
+
 Details:
 
 - **Engine.** Weighted-median range from dated public anchors plus accepted confirmations, all in one currency. Fallback stays inside the country: city, then region, then the whole country, then "not sure yet". 15% fair band, outlier quarantine, a 24-hour same-device duplicate window, and device trust that grows with accepted confirmations and drops with quarantined ones.
-- **SERV Reasoning** (`gpt-5.4-mini`, `inference-api.openserv.ai`) gets a sanitized evidence pack that states the currency and never converts it. The engine's range is authoritative: the label always follows where the quote sits in it, so the stamp, range bar, and text agree. If SERV's verdict differs, its reasons and tip are dropped and any specific reason it gives is shown as "Ada's note". If SERV is down, the UI shows the range and says so.
+- **SERV graphs** (`POST /v1/responses` on `inference-api.openserv.ai`). A live check sends the item, quote, currency, country, optional price-tag text, and comparables to the price-check graph. The graph returns the four-way verdict, range, median, explanation, and tip. A confirmed payment sends the trust-loop graph, which returns whether it was accepted, a score, and the trust before and after. If SERV is down, the local graph answers from the weighted median and the rule verdict.
 - **Reppo Eval Router** (`https://eval.reppo.xyz/api/v1/agents/evals`). When someone confirms what they paid on a live check, the evidence pack, the verdict, and the paid amount go to Reppo as one `claim` eval. Status refreshes when the check is read, when `/reppo` or `/metrics` loads, and from a daily Vercel cron (`/api/cron/reppo-sync`), so no eval is left unread on serverless. Reading a result costs no credits. Latency is Reppo's own queue-to-result time. On completion, a score of 85 or more multiplies that confirmation's trust by 1.15 (capped at 1.2); a rejection or a score under 60 halves it (floor 0.05). Each eval is applied once and recorded as boosted, unchanged, or reduced, with the confirmation's exact weight before and after, Reppo's rubric scores and evaluator agreement.
 - **Anything, anywhere.** Every ISO country and currency is supported, with `Intl.NumberFormat` money formatting and local units (pounds and US gallons in the US, kilograms and litres elsewhere). Items and places are free text: a new item or town gets its own key, starts as "not sure yet", and builds a range from confirmations.
 - **Photo reader** runs in the browser with tesseract.js after a greyscale and contrast pass. Photos are never uploaded. It reads currency marks such as ₦, $, £, €, ₹, KSh and R$, skips pack sizes such as 75cl, and always asks you to check the number.
@@ -124,7 +164,11 @@ Demo mode (header switch, or `?demo=1`) uses seeded data and saved Reppo evals. 
 
 | Variable | Purpose |
 | --- | --- |
-| `OPENSERV_API_KEY` | SERV Reasoning. Without it the code band is shown and the UI says the judgment service is off. |
+| `OPENSERV_API_KEY` or `SERV_API_KEY` | SERV Reasoning. With a key, live checks call the hosted graphs. Without it the local graph runs and the UI says the judgment service is off. |
+| `SERV_GRAPH_PRICE_CHECK` | Hosted price-check graph id. Default `gr_7b823db3542c8bb5`. |
+| `SERV_GRAPH_TRUST_LOOP` | Hosted trust-loop graph id. Default `gr_aa29224be772b677`. |
+| `SERV_GRAPH_TIMEOUT_MS` | Hosted graph timeout before the local fallback (default 15000). |
+| `FAIRPRICE_GRAPH_EXECUTOR` | `local` keeps the in-process runner. `serv` selects ServExecutor. Unset uses ServExecutor when a SERV key is present. |
 | `REPPO_API_KEY` | Reppo Eval Router. Without it confirmations are still saved, just not scored. |
 | `REPPO_DAILY_EVAL_CAP` | Rolling 24-hour cap on live evals (default 10, about 440 credits each). |
 | `FAIRPRICE_TELEGRAM_BOT_TOKEN` | Telegram bot. |
@@ -140,7 +184,7 @@ All runtime state lives in SQL: checks (`verdicts`), confirmed prices (`observat
 
 - **Postgres** when `DATABASE_URL` or `POSTGRES_URL` is set (any hosted Postgres, for example Neon or Supabase). Nothing is provisioned by this repo.
 - **PGlite** (embedded Postgres in WebAssembly) otherwise, stored in `data/.pglite`. On Vercel without a database URL it falls back to memory, and `/api/health` reports `durable: false`.
-- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals. `003_reppo_detail` adds Reppo's evaluator agreement, rubric scores and the confirmation's weight before and after each score.
+- **Migrations** are append-only entries in `server/db/migrations.ts`, applied on first connection and recorded in `schema_migrations`. Never edit an applied migration; add a new one. `002_global_currency` renames the naira columns to `quote`, `price` and `paid`, adds `currency` and `country` (existing rows default to NGN and NG), adds item names, units and verdict links to observations, and adds `trust_effect` to Reppo evals. `003_reppo_detail` adds Reppo's evaluator agreement, rubric scores and the confirmation's weight before and after each score. `004_graph_runs` stores recent price-check and trust-loop execution logs.
 - The duplicate check is a single atomic `INSERT … ON CONFLICT … WHERE` so two fast confirmations from one device cannot both count.
 - `npm run db:inspect` prints row counts and the latest evals (stop the server first when using PGlite, which is single-process).
 
@@ -173,7 +217,9 @@ Honest limits: Nigeria's 73 cases and numbers are unchanged from the Nigeria-onl
 
 ## Checks you can run
 
-- `npm test`: engine, API, database, benchmark, SERV client, OCR parser, and Telegram handler tests (in-memory store, no keys)
+- `npm test`: engine, API, database, benchmark, SERV client, OCR parser, graph runner, and Telegram handler tests (in-memory store, no keys)
+- `npm run graphs:e2e`: local graph 1 checks in several currencies, one price-tag photo, all four verdicts, and a simulated graph 2 payment (no SERV or Reppo credits). Writes `reports/graphs-e2e.json`
+- `npm run graphs:capture`: dev-only screen recording of a check and the execution log (needs a built app and Chrome)
 - `npm run e2e:live`: one live check through SERV, one paid confirmation to Reppo (spends one eval), polls it, and writes `reports/e2e-live.json`
 - `npm run e2e:telegram`: `getMe` on the bot token, then synthetic updates through the webhook route with a captured sender (nobody is messaged)
 - `npm run telegram:transcript`: runs the real handler on a synthetic conversation and writes `reports/telegram-transcript.json` for the demo video

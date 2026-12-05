@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, CATEGORY_LABEL, type Metrics, type ScoreBlock } from "../api";
+import { GraphRuns } from "../components/GraphRuns";
 import { Mascot } from "../components/Mascot";
 
 const pct = (n: number | null | undefined) => (n == null ? "n/a" : `${Math.round(n * 100)}%`);
@@ -74,6 +75,8 @@ export function MetricsPage({ demo }: { demo: boolean }) {
           </p>
         </div>
       </section>
+
+      <GraphRuns runs={data.graphRuns} />
 
       <article className="card headline-metric" aria-labelledby="m-test">
         <h2 id="m-test" className="section-title">

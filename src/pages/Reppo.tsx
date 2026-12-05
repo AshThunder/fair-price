@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
 import { api, money, type ReppoFeed, type ReppoFeedEval } from "../api";
+import { GraphRuns } from "../components/GraphRuns";
 import { Mascot } from "../components/Mascot";
 import { DECISION_WORD, EFFECT_WORD, ReppoMark, ROUTE_WORD, RubricBars, ScoreStamp, scoreTone, TrustShift } from "../components/Reppo";
 
@@ -166,6 +167,8 @@ export function ReppoPage() {
         </div>
         <Mascot mood="fair" size={112} label="Ada with a checked price tag" />
       </section>
+
+      {feed ? <GraphRuns runs={feed.graphRuns} /> : null}
 
       {error ? (
         <div className="card state-card" role="alert">

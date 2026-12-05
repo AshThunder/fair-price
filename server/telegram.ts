@@ -593,6 +593,7 @@ async function capturePrice(chatId: number, s: ChatSession, text: string) {
     return;
   }
   s.quote = quote;
+  // Price checks run graph 1 (validate, range, verdict, explainer, tipster).
   const response = await app.request("/api/check", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -699,6 +700,7 @@ async function confirmPaid(chatId: number, s: ChatSession, amount: number) {
     await say(chatId, "Start with a price check first.", mainMenuKeyboard());
     return;
   }
+  // Paid confirmations run graph 2 (anti-gaming, Reppo score, trust update).
   const response = await app.request("/api/feedback", {
     method: "POST",
     headers: { "Content-Type": "application/json" },

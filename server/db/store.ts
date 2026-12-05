@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { FeedbackRecord, Observation, ReppoRecord, StoredVerdict } from "../../shared/types.js";
+import type { GraphRunLog } from "../graphs/types.js";
 import { deviceTrust, type DeviceStats } from "../../shared/engine.js";
 import { MIGRATIONS } from "./migrations.js";
 import type { SqlExecutor } from "./sql.js";
@@ -407,6 +408,30 @@ export class SqlStore {
        on conflict (chat_id) do update set data = excluded.data, updated_at = now()`,
       [chatId, JSON.stringify(data)],
     );
+  }
+
+  // Graph execution logs -----------------------------------------------------------
+
+  async addGraphRun(log: GraphRunLog): Promise<void> {
+    await this.init();
+    await this.db.query(
+      `insert into graph_runs (id, graph_id, status, started_at, duration_ms, fallback, error, data)
+       values ($1, $2, $3, $4, $5, $6, $7, $8::jsonb)
+       on conflict (id) do update set status = excluded.status, duration_ms = excluded.duration_ms,
+         fallback = excluded.fallback, error = excluded.error, data = excluded.data`,
+      [log.id, log.graphId, log.status, log.startedAt, log.durationMs, log.fallback, log.error, JSON.stringify(log)],
+    );
+  }
+
+  async listGraphRuns(limit = 20): Promise<GraphRunLog[]> {
+    await this.init();
+    const rows = await this.db.query<Row>("select data from graph_runs order by started_at desc limit $1", [Math.max(1, Math.min(100, limit))]);
+    return rows.map((r) => json<GraphRunLog>(r.data));
+  }
+
+  async setObservationOutcome(id: string, status: Observation["status"], trust: number): Promise<void> {
+    await this.init();
+    await this.db.query("update observations set status = $2, trust = $3 where id = $1", [id, status, trust]);
   }
 
   async close(): Promise<void> {

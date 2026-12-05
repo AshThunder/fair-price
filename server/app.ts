@@ -1,14 +1,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { randomUUID } from "node:crypto";
-import {
-  applyAntiGaming,
-  codeVerdict,
-  defaultTip,
-  deviceHash,
-  DUPLICATE_WINDOW_MS,
-  reconcileVerdict,
-} from "../shared/engine.js";
+import { codeVerdict, deviceHash } from "../shared/engine.js";
 import {
   areaFromId,
   countryArea,
@@ -17,20 +10,18 @@ import {
   itemName as itemNameFor,
   itemUnit,
   localeFor,
-  money,
   resolveArea,
   resolveItem,
   unitOptions,
   unitSystem,
 } from "../shared/geo.js";
 import { runBenchmark, type BenchmarkReport } from "../shared/benchmark.js";
-import { evidencePackText } from "../shared/sanitize.js";
 import { parsePriceFromText } from "../shared/ocr.js";
-import type { Area, Item, Observation, ReppoRecord, StoredVerdict, VerdictLabel } from "../shared/types.js";
+import type { Item, Observation, ReppoRecord, StoredVerdict } from "../shared/types.js";
 import { DEMO_DEFAULT, hasReppo, hasServ, hasTelegram, reppoDailyCap, telegramWebhookSecret } from "./env.js";
-import { judgeWithServ, ServUnavailableError } from "./serv.js";
-import { isTerminal, refreshEval, ReppoBudgetError, submitEval, syncEvals } from "./reppo.js";
+import { isTerminal, refreshEval, syncEvals } from "./reppo.js";
 import { demoObservations, getBenchmark, getSeed, getStore, loadDemoEvals } from "./store.js";
+import { GraphExecutionError, GraphInputError, plainPrice, runPriceCheck, runTrustLoop } from "./graphs/index.js";
 
 const app = new Hono();
 app.use("/api/*", cors());
@@ -79,43 +70,6 @@ function benchmarkReport(): BenchmarkReport {
     benchCache = runBenchmark(getBenchmark(), seed.items, seed.areas, seed.officialRefs);
   }
   return benchCache;
-}
-
-function composeReasons(
-  label: VerdictLabel,
-  itemName: string,
-  area: Area,
-  code: ReturnType<typeof codeVerdict>,
-  servReasons: string[],
-  hardReasons: string[],
-): string[] {
-  const reasons = [...hardReasons, ...servReasons];
-  const m = (n: number) => money(n, area.currency, localeFor(area.country));
-  if (reasons.length === 0) {
-    const mid = code.range.mid != null ? m(code.range.mid) : "an unknown midpoint";
-    if (label === "fair") reasons.push(`The quote sits inside the recent ${area.name} range for ${itemName}, around ${mid}.`);
-    else if (label === "high") reasons.push(`The quote is above the recent ${area.name} range for ${itemName}, which centres near ${mid}.`);
-    else if (label === "low") reasons.push(`The quote is below the recent ${area.name} range for ${itemName}, which centres near ${mid}.`);
-    else reasons.push(`Nobody has confirmed a price for ${itemName} in ${area.name} yet.`);
-  }
-  if (code.reasonCodes.includes("region-fallback") && area.kind !== "region") {
-    reasons.push(`No figure for ${area.name} itself was on file, so the dated regional average was used as the anchor.`);
-  } else if (code.reasonCodes.includes("region-fallback")) {
-    reasons.push("No figure for this exact area was on file, so a wider regional average was used as the anchor.");
-  }
-  if (code.reasonCodes.includes("national-fallback") && area.kind !== "country") {
-    reasons.push(`No closer figure was on file, so the dated ${countryName(area.country)} national average was used as the anchor.`);
-  }
-  // De-duplicate near-identical sentences from SERV and code.
-  const seen = new Set<string>();
-  return reasons
-    .filter((r) => {
-      const k = r.toLowerCase().replace(/[^a-z]/g, "").slice(0, 60);
-      if (seen.has(k)) return false;
-      seen.add(k);
-      return true;
-    })
-    .slice(0, 3);
 }
 
 app.get("/api/health", async (c) => {
@@ -194,44 +148,35 @@ app.post("/api/check", async (c) => {
   const demo = wantDemo(body.demo);
   const asOf = new Date();
   const observations = await observationsFor(demo, item.id);
-  const code = codeVerdict(item, area, quote, seed.officialRefs, observations, seed.areas, asOf, { includeDemo: demo });
-
-  let serv = null;
-  let servError: string | undefined;
-  const servStarted = Date.now();
-  if (!demo) {
-    try {
-      serv = await judgeWithServ({ item, area, quote, code, itemName: shownName, unit });
-    } catch (err) {
-      servError = err instanceof ServUnavailableError ? err.message : "SERV was unavailable.";
+  const graphInput = {
+    quote,
+    currency: area.currency,
+    item,
+    area,
+    itemName: shownName,
+    unit,
+    demo,
+    observations,
+    refs: seed.officialRefs,
+    areas: seed.areas,
+    asOf: asOf.toISOString(),
+  };
+  // Graph 1. If the executor throws, runPriceCheck serves the plain-code band and rule verdict.
+  let result: Awaited<ReturnType<typeof runPriceCheck>>;
+  try {
+    result = await runPriceCheck(graphInput);
+  } catch (err) {
+    if (err instanceof GraphInputError) {
+      return c.json({ error: "Choose a country, say what you are buying, and enter a price greater than zero." }, 400);
     }
-  } else {
-    serv = {
-      verdict: code.label,
-      range_low: code.range.low,
-      range_high: code.range.high,
-      unit,
-      confidence: (code.label === "uncertain" ? "low" : "medium") as "low" | "medium",
-      reasons: [],
-      quotes: code.range.points.slice(0, 3).map((p) => `${p.label}: ${money(p.price, area.currency, localeFor(area.country))}`),
-      negotiation_tip: defaultTip(code.label, item, code.range, quote, area.country),
-      evidence_ids: code.range.points.map((p) => p.id),
+    const plain = plainPrice(graphInput);
+    result = {
+      ...plain,
+      runId: err instanceof GraphExecutionError && err.log ? err.log.id : "run-plain",
+      fallback: true,
+      servMs: 0,
     };
   }
-  const servMs = Date.now() - servStarted;
-
-  // The code band decides the label; SERV text is only used when it agrees with it.
-  const rec = reconcileVerdict(quote, code.range, serv);
-  const final = rec.label;
-  const servText = rec.useServText ? serv : null;
-  const tip = (servText?.negotiation_tip && servText.negotiation_tip.trim()) || defaultTip(final, item, code.range, quote, area.country);
-  const reasons = composeReasons(final, shownName, area, code, servText?.reasons ?? [], rec.reasons);
-  const quotes = servText?.quotes?.length ? servText.quotes : code.range.points.slice(0, 3).map((p) => `${p.label}: ${money(p.price, area.currency, localeFor(area.country))}`);
-  // With no local data at all, SERV's own rough range is shown as a labelled guess, never as the band.
-  const guess =
-    code.range.mid == null && servText && typeof serv?.range_low === "number" && typeof serv?.range_high === "number" && serv.range_low > 0 && serv.range_high >= serv.range_low
-      ? { low: serv.range_low, high: serv.range_high }
-      : null;
 
   const stored: StoredVerdict = {
     id: `v-${randomUUID()}`,
@@ -243,16 +188,16 @@ app.post("/api/check", async (c) => {
     unit,
     itemName: shownName,
     areaName: area.name,
-    guess,
-    code,
-    serv,
-    servError,
-    final,
-    tip,
-    note: rec.note,
-    reasons,
-    quotes,
-    confidence: servText?.confidence ?? (code.label === "uncertain" ? "low" : "medium"),
+    guess: result.guess,
+    code: result.code,
+    serv: result.serv,
+    servError: result.servError || undefined,
+    final: result.final,
+    tip: result.tip,
+    note: result.note,
+    reasons: result.reasons,
+    quotes: result.quotes,
+    confidence: result.confidence,
     createdAt: new Date().toISOString(),
     demo,
   };
@@ -271,7 +216,11 @@ app.post("/api/check", async (c) => {
 
   const store = await getStore();
   await store.addVerdict(stored);
-  return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)), timing: { servMs } });
+  return c.json({
+    verdict: publicVerdict(stored, await reppoRecordFor(stored)),
+    timing: { servMs: result.servMs },
+    graphRunId: result.runId,
+  });
 });
 
 function fixtureEvalFor(itemId: string, areaId: string, quote: number) {
@@ -429,75 +378,29 @@ app.post("/api/feedback", async (c) => {
   const feedback = await store.addFeedback({ verdictId: stored.id, kind: body.kind, paid, currency, deviceHash: hash });
 
   let observation: Observation | null = null;
+  let reppo: { state: string; message?: string } | null = null;
+  let graphRunId: string | undefined;
   if (paid !== undefined) {
-    const now = new Date();
-    const device = await store.getDevice(hash);
-    let gate = applyAntiGaming({
-      itemId: stored.itemId,
-      areaId: stored.areaId,
-      price: paid,
-      deviceHash: hash,
-      now,
-      observations: (await observationsFor(demo, stored.itemId)).filter((o) => (o.currency ?? currency) === currency),
-      refs: seed.officialRefs,
-      areas: seed.areas,
-      device,
-    });
-    if (gate.status !== "rejected") {
-      const fresh = await store.claimDeviceKey({
-        deviceHash: hash,
-        itemId: stored.itemId,
-        areaId: stored.areaId,
-        now,
-        windowMs: DUPLICATE_WINDOW_MS,
-      });
-      if (!fresh) gate = { status: "rejected", trust: 0, reason: "duplicate-device-window" };
-    }
-    await store.recordDeviceOutcome(hash, gate.status === "pending" ? "accepted" : gate.status);
-    observation = await store.addObservation({
+    // Graph 2. A thrown executor still saves the confirmation through the plain gate.
+    const loop = await runTrustLoop({
+      verdictId: stored.id,
       itemId: stored.itemId,
       areaId: stored.areaId,
       price: paid,
       currency,
       unit: stored.unit,
       itemName: stored.itemName,
-      verdictId: stored.id,
-      source: "typed",
-      status: gate.status,
-      trust: gate.trust,
       deviceHash: hash,
-      tag: demo ? "demo" : "live",
-      note: gate.reason,
+      demo,
+      source: "typed",
+      observations: (await observationsFor(demo, stored.itemId)).filter((o) => (o.currency ?? currency) === currency),
+      refs: seed.officialRefs,
+      areas: seed.areas,
+      now: new Date().toISOString(),
     });
-  }
-
-  // A paid confirmation on a live check is the feedback signal Reppo scores:
-  // the verdict, its evidence, and what the buyer actually paid. One eval per check.
-  let reppo: { state: string; message?: string } | null = null;
-  if (paid !== undefined && !demo && !stored.reppoEvalId && observation?.status !== "rejected" && hasReppo()) {
-    const pub = publicVerdict(stored);
-    const pack = evidencePackText({
-      itemName: pub.itemName,
-      areaName: pub.areaName === pub.countryName ? pub.countryName : `${pub.areaName}, ${pub.countryName}`,
-      currency,
-      unit: stored.unit,
-      quote: stored.quote,
-      mid: stored.code.range.mid,
-      low: stored.code.range.low,
-      high: stored.code.range.high,
-      fallback: stored.code.range.fallback,
-      points: stored.code.range.points,
-      reasons: stored.reasons,
-      verdict: stored.final,
-      tip: stored.tip,
-      paid: paid,
-    });
-    try {
-      const rec = await submitEval({ taskType: "claim", input: pack, verdictId: stored.id });
-      reppo = { state: "pending", message: rec.status };
-    } catch (err) {
-      reppo = { state: err instanceof ReppoBudgetError ? "skipped" : "error" };
-    }
+    observation = loop.observation;
+    reppo = loop.reppo;
+    graphRunId = loop.runId;
   }
 
   return c.json({
@@ -505,6 +408,7 @@ app.post("/api/feedback", async (c) => {
     feedbackId: feedback.id,
     observation: observation ? { id: observation.id, status: observation.status, reason: observation.note ?? null } : null,
     reppo,
+    graphRunId,
   });
 });
 
@@ -625,6 +529,7 @@ app.get("/api/metrics", async (c) => {
       quarantined: liveObs.filter((o) => o.status === "quarantine").length,
       rejected: liveObs.filter((o) => o.status === "rejected").length,
     },
+    graphRuns: await store.listGraphRuns(12),
   });
 });
 
@@ -727,6 +632,7 @@ app.get("/api/reppo/feed", async (c) => {
       countries: [...new Set(done.map((e) => e.check?.country).filter(Boolean))].length,
     },
     evals: items,
+    graphRuns: await store.listGraphRuns(12),
   });
 });
 

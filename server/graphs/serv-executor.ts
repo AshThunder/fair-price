@@ -1,0 +1,468 @@
+import { codeVerdict } from "../../shared/engine.js";
+import { localeFor, money } from "../../shared/geo.js";
+import type { ServJudgment } from "../../shared/types.js";
+import { servKey } from "../env.js";
+import { getStore } from "../store.js";
+import { newRunId, persistRun } from "./log.js";
+import { setPlainAgents } from "./mode.js";
+import { labelFromOutcome } from "./outcomes.js";
+import type { PriceOutput } from "./price-check.js";
+import type { PriceInput } from "./price-types.js";
+import { localGraphExecutor } from "./runner.js";
+import { runGate, type TrustInput, type TrustOutput } from "./trust-loop.js";
+import {
+  estimateCostUsd,
+  type DecisionOutcome,
+  type GraphDefinition,
+  type GraphExecutor,
+  type GraphRunLog,
+  type GraphRunResult,
+  type NodeKind,
+  type NodeLog,
+  type NodeStatus,
+} from "./types.js";
+
+const ENDPOINT = "https://inference-api.openserv.ai/v1/responses";
+export const DEFAULT_PRICE_GRAPH = "gr_7b823db3542c8bb5";
+export const DEFAULT_TRUST_GRAPH = "gr_aa29224be772b677";
+
+const VERDICTS = new Set(["fair", "too_high", "suspiciously_low", "not_sure_yet"]);
+
+export function priceGraphId(): string {
+  const name = process.env.SERV_GRAPH_PRICE_CHECK?.trim();
+  return name && name.length > 0 ? name : DEFAULT_PRICE_GRAPH;
+}
+
+export function trustGraphId(): string {
+  const name = process.env.SERV_GRAPH_TRUST_LOOP?.trim();
+  return name && name.length > 0 ? name : DEFAULT_TRUST_GRAPH;
+}
+
+export function graphTimeoutMs(): number {
+  const n = Number(process.env.SERV_GRAPH_TIMEOUT_MS ?? "15000");
+  return Number.isFinite(n) && n > 0 ? n : 15_000;
+}
+
+interface ServPriceBody {
+  verdict: DecisionOutcome;
+  range: { low: number; high: number } | null;
+  median: number | null;
+  explanation: string;
+  tip: string;
+  qualityOk: boolean;
+}
+
+interface ServTrustBody {
+  accepted: boolean;
+  reppoScore: number;
+  oldTrust: number;
+  newTrust: number;
+}
+
+interface ServCall {
+  responseId: string | null;
+  output: unknown;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  costUsd: number | null;
+  nodes: NodeLog[];
+  durationMs: number;
+}
+
+export class ServExecutor implements GraphExecutor {
+  async run<T>(graph: GraphDefinition, input: unknown): Promise<GraphRunResult<T>> {
+    const started = Date.now();
+    try {
+      if (graph.id === "trust-loop") {
+        const result = await runTrust(input as TrustInput, started);
+        await persistRun(result.log);
+        return result as GraphRunResult<T>;
+      }
+      const result = await runPrice(input as PriceInput, started);
+      await persistRun(result.log);
+      return result as GraphRunResult<T>;
+    } catch (err) {
+      return fallback(graph, input, err, started) as Promise<GraphRunResult<T>>;
+    }
+  }
+}
+
+async function runPrice(input: PriceInput, started: number): Promise<GraphRunResult<PriceOutput>> {
+  const payload = pricePayload(input);
+  const call = await callGraph(priceGraphId(), payload);
+  const parsed = parsePrice(call.output);
+  const output = toPriceOutput(input, parsed);
+  return { output, log: successLog("price-check", call, started, parsed.verdict) };
+}
+
+async function runTrust(input: TrustInput, started: number): Promise<GraphRunResult<TrustOutput>> {
+  const store = await getStore();
+  const stored = await store.getVerdict(input.verdictId);
+  const device = await store.getDevice(input.deviceHash);
+  const payload = {
+    paymentId: input.verdictId,
+    contributorId: input.deviceHash,
+    reportedPrice: stored?.quote ?? input.price,
+    paidPrice: input.price,
+    currency: input.currency,
+    currentTrust: device.trust,
+    confirmerId: input.deviceHash,
+    processedPaymentIds: input.observations.filter((o) => o.deviceHash === input.deviceHash).map((o) => o.id).slice(0, 20),
+    medianPrice: stored?.code.range.mid ?? null,
+  };
+  const call = await callGraph(trustGraphId(), payload);
+  const parsed = parseTrust(call.output);
+  const gated = await runGate(input);
+  let observation = gated.observation;
+  if (observation && gated.gateStatus === "accepted") {
+    const status = parsed.accepted ? "accepted" : "rejected";
+    const trust = parsed.accepted ? parsed.newTrust : parsed.oldTrust;
+    await store.setObservationOutcome(observation.id, status, trust);
+    observation = { ...observation, status, trust };
+  }
+  const effect =
+    parsed.newTrust > parsed.oldTrust + 0.0001 ? "boosted" : parsed.newTrust + 0.0001 < parsed.oldTrust ? "reduced" : "unchanged";
+  const output: TrustOutput = {
+    ...gated,
+    observation,
+    gateStatus: observation?.status ?? gated.gateStatus,
+    evalId: null,
+    reppoState: "checked",
+    reppoMessage: "SERV trust loop",
+    score: parsed.reppoScore,
+    decision: parsed.accepted ? "accept" : "reject",
+    route: parsed.accepted ? "ship" : "block",
+    trustEffect: effect,
+    trustBefore: parsed.oldTrust,
+    trustAfter: parsed.newTrust,
+  };
+  return { output, log: successLog("trust-loop", call, started, parsed.accepted ? "accepted" : "rejected") };
+}
+
+function pricePayload(input: PriceInput) {
+  const comparables: Array<{ price: number; trust: number }> = [];
+  for (const obs of input.observations) {
+    if (obs.itemId !== input.item.id || obs.status !== "accepted") continue;
+    if ((obs.currency ?? input.currency) !== input.currency) continue;
+    comparables.push({ price: obs.price, trust: obs.trust });
+  }
+  for (const ref of input.refs) {
+    if (ref.itemId !== input.item.id || ref.currency !== input.currency) continue;
+    if (ref.areaId !== input.area.id && ref.areaId !== input.area.country) continue;
+    comparables.push({ price: ref.price, trust: 0.8 });
+  }
+  return {
+    item: input.itemName,
+    quote: input.quote,
+    currency: input.currency,
+    country: input.area.country,
+    priceTagPhotoText: input.photoText?.trim() ? input.photoText : null,
+    comparables: comparables.slice(0, 12),
+  };
+}
+
+function toPriceOutput(input: PriceInput, parsed: ServPriceBody): PriceOutput {
+  const base = codeVerdict(input.item, input.area, input.quote, input.refs, input.observations, input.areas, new Date(input.asOf), {
+    includeDemo: input.demo,
+  });
+  const label = labelFromOutcome(parsed.verdict);
+  const range = { ...base.range };
+  if (parsed.verdict === "not_sure_yet") {
+    range.mid = parsed.median;
+    range.low = null;
+    range.high = null;
+  } else if (parsed.range && parsed.median != null) {
+    range.mid = parsed.median;
+    range.low = parsed.range.low;
+    range.high = parsed.range.high;
+  }
+  const code = { ...base, label, range };
+  const explanation = parsed.explanation.trim() || "The usual range comes from prices people have confirmed nearby.";
+  const tip = parsed.tip.trim();
+  const fmt = (n: number) => money(n, input.area.currency, localeFor(input.area.country));
+  const quotes = code.range.points.slice(0, 3).map((p) => `${p.label}: ${fmt(p.price)}`);
+  const serv: ServJudgment = {
+    verdict: label,
+    range_low: range.low,
+    range_high: range.high,
+    unit: input.unit,
+    confidence: parsed.qualityOk ? "high" : "medium",
+    reasons: [explanation],
+    quotes,
+    negotiation_tip: tip,
+    evidence_ids: code.range.points.map((p) => p.id),
+    note: null,
+  };
+  return {
+    ...input,
+    code,
+    outcome: parsed.verdict,
+    serv,
+    servError: null,
+    photoRead: null,
+    agentFailed: false,
+    final: label,
+    tip: tip || explanation,
+    note: null,
+    reasons: [explanation],
+    quotes,
+    confidence: parsed.qualityOk ? "high" : "medium",
+    guess: null,
+    tipQuality: parsed.qualityOk ? "pass" : "replaced",
+  };
+}
+
+function successLog(graphId: string, call: ServCall, started: number, outcome: string | null): GraphRunLog {
+  const nodes = call.nodes.length > 0 ? call.nodes : [summaryNode(graphId, call, outcome)];
+  if (call.nodes.length > 0 && outcome) {
+    const decision = nodes.find((n) => n.kind === "decision");
+    if (decision && !decision.outcome) decision.outcome = outcome;
+  }
+  return {
+    id: newRunId(),
+    graphId,
+    executor: "serv",
+    servResponseId: call.responseId,
+    status: "ok",
+    startedAt: new Date(started).toISOString(),
+    durationMs: Date.now() - started,
+    fallback: false,
+    error: null,
+    promptTokens: call.promptTokens,
+    completionTokens: call.completionTokens,
+    estimatedCostUsd: call.costUsd,
+    nodes,
+  };
+}
+
+function summaryNode(graphId: string, call: ServCall, outcome: string | null): NodeLog {
+  return {
+    nodeId: graphId,
+    kind: "agent",
+    model: graphId === "trust-loop" ? trustGraphId() : priceGraphId(),
+    durationMs: call.durationMs,
+    promptTokens: call.promptTokens,
+    completionTokens: call.completionTokens,
+    estimatedCostUsd: call.costUsd,
+    status: "ok",
+    error: null,
+    note: null,
+    outcome,
+  };
+}
+
+async function callGraph(model: string, payload: unknown): Promise<ServCall> {
+  const key = servKey();
+  if (!key) throw new Error("SERV is not configured.");
+  const instructions = JSON.stringify(payload);
+  const started = Date.now();
+  let response: Response;
+  try {
+    response = await fetch(ENDPOINT, {
+      method: "POST",
+      signal: AbortSignal.timeout(graphTimeoutMs()),
+      headers: {
+        Authorization: `Bearer ${key}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        model,
+        // The console passes the graph input as instructions. input is required by the responses API.
+        instructions,
+        input: instructions,
+        stream: false,
+      }),
+    });
+  } catch (err) {
+    if (err instanceof Error && (err.name === "TimeoutError" || err.name === "AbortError")) {
+      throw new Error(`SERV timed out after ${graphTimeoutMs()} ms.`);
+    }
+    throw new Error("SERV was unavailable.");
+  }
+  const raw = await response.text();
+  if (!response.ok) {
+    const message = /"message"\s*:\s*"([^"]{0,180})/.exec(raw)?.[1];
+    throw new Error(message ? `SERV returned HTTP ${response.status}: ${message}` : `SERV returned HTTP ${response.status}.`);
+  }
+  let body: Record<string, unknown>;
+  try {
+    body = JSON.parse(raw) as Record<string, unknown>;
+  } catch {
+    throw new Error("SERV returned malformed output.");
+  }
+  const text = outputText(body);
+  if (!text.trim()) throw new Error("SERV returned malformed output.");
+  let output: unknown;
+  try {
+    output = extractJson(text);
+  } catch {
+    throw new Error("SERV returned malformed output.");
+  }
+  const promptTokens = token(usageField(body, "input_tokens"));
+  const completionTokens = token(usageField(body, "output_tokens"));
+  const costUsd = readCost(body) ?? estimateCostUsd(typeof body.model === "string" ? body.model : model, promptTokens, completionTokens);
+  return {
+    responseId: typeof body.id === "string" ? body.id : null,
+    output,
+    promptTokens,
+    completionTokens,
+    costUsd,
+    nodes: readSteps(body, costUsd),
+    durationMs: Date.now() - started,
+  };
+}
+
+function outputText(body: Record<string, unknown>): string {
+  if (typeof body.output_text === "string") return body.output_text;
+  const output = body.output;
+  if (!Array.isArray(output)) return "";
+  const bits: string[] = [];
+  for (const item of output) {
+    if (!item || typeof item !== "object") continue;
+    const content = (item as { content?: unknown }).content;
+    if (typeof content === "string") bits.push(content);
+    if (!Array.isArray(content)) continue;
+    for (const part of content) {
+      if (part && typeof part === "object" && typeof (part as { text?: unknown }).text === "string") {
+        bits.push((part as { text: string }).text);
+      }
+    }
+  }
+  return bits.join("\n");
+}
+
+function extractJson(text: string): unknown {
+  const start = text.indexOf("{");
+  const end = text.lastIndexOf("}");
+  if (start < 0 || end <= start) throw new Error("no json");
+  return JSON.parse(text.slice(start, end + 1));
+}
+
+function parsePrice(value: unknown): ServPriceBody {
+  if (!value || typeof value !== "object") throw new Error("SERV returned malformed output.");
+  const row = value as Record<string, unknown>;
+  if (typeof row.verdict !== "string" || !VERDICTS.has(row.verdict)) throw new Error("SERV returned malformed output.");
+  const range = row.range;
+  let band: { low: number; high: number } | null = null;
+  if (range && typeof range === "object") {
+    const low = (range as { low?: unknown }).low;
+    const high = (range as { high?: unknown }).high;
+    if (typeof low === "number" && typeof high === "number") band = { low, high };
+  }
+  return {
+    verdict: row.verdict as DecisionOutcome,
+    range: band,
+    median: typeof row.median === "number" ? row.median : null,
+    explanation: typeof row.explanation === "string" ? row.explanation : "",
+    tip: typeof row.tip === "string" ? row.tip : "",
+    qualityOk: row.qualityOk === true,
+  };
+}
+
+function parseTrust(value: unknown): ServTrustBody {
+  if (!value || typeof value !== "object") throw new Error("SERV returned malformed output.");
+  const row = value as Record<string, unknown>;
+  if (typeof row.accepted !== "boolean" || typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output.");
+  if (typeof row.oldTrust !== "number" || typeof row.newTrust !== "number") throw new Error("SERV returned malformed output.");
+  return { accepted: row.accepted, reppoScore: row.reppoScore, oldTrust: row.oldTrust, newTrust: row.newTrust };
+}
+
+function usageField(body: Record<string, unknown>, key: string): unknown {
+  const usage = body.usage;
+  if (!usage || typeof usage !== "object") return undefined;
+  return (usage as Record<string, unknown>)[key];
+}
+
+function token(value: unknown): number | null {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : null;
+}
+
+function readCost(body: Record<string, unknown>): number | null {
+  const direct = numberOrNull(body.cost) ?? numberOrNull(body.total_cost);
+  if (direct != null) return direct;
+  const usage = body.usage;
+  if (usage && typeof usage === "object") {
+    const row = usage as Record<string, unknown>;
+    return numberOrNull(row.cost) ?? numberOrNull(row.total_cost);
+  }
+  return null;
+}
+
+function numberOrNull(value: unknown): number | null {
+  return typeof value === "number" && Number.isFinite(value) ? value : null;
+}
+
+function readSteps(body: Record<string, unknown>, totalCost: number | null): NodeLog[] {
+  const raw = body.steps ?? body.trace ?? (body.metadata && typeof body.metadata === "object" ? (body.metadata as { steps?: unknown }).steps : undefined);
+  if (!Array.isArray(raw)) return [];
+  return raw.slice(0, 24).map((step, index) => {
+    const row = step && typeof step === "object" ? (step as Record<string, unknown>) : {};
+    const kind = stepKind(row.kind ?? row.type);
+    const cost = numberOrNull(row.cost) ?? numberOrNull(row.estimatedCostUsd);
+    return {
+      nodeId: typeof row.id === "string" ? row.id : typeof row.name === "string" ? row.name : `step-${index + 1}`,
+      kind,
+      model: typeof row.model === "string" ? row.model : null,
+      durationMs: Math.max(0, Math.round(numberOrNull(row.durationMs) ?? numberOrNull(row.duration_ms) ?? 0)),
+      promptTokens: token(row.promptTokens ?? row.prompt_tokens),
+      completionTokens: token(row.completionTokens ?? row.completion_tokens),
+      estimatedCostUsd: cost,
+      status: stepStatus(row.status),
+      error: typeof row.error === "string" ? row.error.slice(0, 300) : null,
+      note: null,
+      outcome: typeof row.outcome === "string" ? row.outcome : null,
+    };
+  }).map((step, index, all) => {
+    if (step.estimatedCostUsd == null && totalCost != null && index === all.length - 1 && all.every((s) => s.estimatedCostUsd == null)) {
+      return { ...step, estimatedCostUsd: totalCost };
+    }
+    return step;
+  });
+}
+
+function stepKind(value: unknown): NodeKind {
+  if (value === "decision" || value === "agent" || value === "script") return value;
+  return "script";
+}
+
+function stepStatus(value: unknown): NodeStatus {
+  if (value === "ok" || value === "fallback" || value === "error" || value === "skipped") return value;
+  return "ok";
+}
+
+async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown, started: number): Promise<GraphRunResult<T>> {
+  const message = err instanceof Error && err.message ? err.message.slice(0, 500) : "SERV was unavailable.";
+  setPlainAgents(true);
+  try {
+    const local = await localGraphExecutor.run<T>(graph, input);
+    const log: GraphRunLog = {
+      ...local.log,
+      executor: "fallback",
+      status: "fallback",
+      fallback: true,
+      error: message,
+      durationMs: Date.now() - started,
+      nodes: [
+        {
+          nodeId: "serv",
+          kind: "agent",
+          model: graph.id === "trust-loop" ? trustGraphId() : priceGraphId(),
+          durationMs: Math.max(0, Date.now() - started - local.log.durationMs),
+          promptTokens: null,
+          completionTokens: null,
+          estimatedCostUsd: null,
+          status: "error",
+          error: message,
+          note: "Local graph answered instead.",
+          outcome: null,
+        },
+        ...local.log.nodes,
+      ],
+    };
+    await persistRun(log);
+    return { output: local.output, log };
+  } finally {
+    setPlainAgents(false);
+  }
+}

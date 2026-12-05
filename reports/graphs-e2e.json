@@ -1,0 +1,66 @@
+{
+  "startedAt": "2026-12-05T19:12:02.403Z",
+  "checks": [
+    {
+      "graphRunId": "run-5dce1fcb-115d-4fc5-aeec-0f61a3efe2a9",
+      "label": "fair",
+      "country": "NG",
+      "currency": "NGN"
+    },
+    {
+      "graphRunId": "run-7ecad7a8-d9bb-48e6-a1ca-de2638021ee8",
+      "label": "too_high",
+      "country": "US",
+      "currency": "USD"
+    },
+    {
+      "graphRunId": "run-9e1c14a7-4d57-4894-9e06-2f459f52f03a",
+      "label": "suspiciously_low",
+      "country": "GB",
+      "currency": "GBP"
+    },
+    {
+      "graphRunId": "run-a2a5b224-7d78-4d90-95e9-7a0d9cc57fb5",
+      "label": "fair",
+      "country": "BR",
+      "currency": "BRL"
+    },
+    {
+      "graphRunId": "run-877a1c83-11f0-40a1-8717-2a81ea921071",
+      "label": "not_sure_yet",
+      "country": "KE",
+      "currency": "KES"
+    }
+  ],
+  "photo": {
+    "graphRunId": "run-8d215207-7432-464c-a9fd-7a8626844b3c",
+    "amount": 1400,
+    "currencyGuess": "NGN"
+  },
+  "trust": {
+    "graphRunId": "run-ee804bdc-15a3-494c-a8eb-f86e050d6c16",
+    "score": 92,
+    "decision": "accept",
+    "trustBefore": 0.45,
+    "trustAfter": 0.5175,
+    "trustEffect": "boosted",
+    "nextRunId": "run-b711888d-679c-46d0-b620-50b6bc298cd7",
+    "nextWeight": 0.5175
+  },
+  "serv": [],
+  "finishedAt": "2026-12-05T19:12:04.886Z",
+  "log": [
+    "Graph 1 price-check",
+    "  run-5dce1fcb-115d-4fc5-aeec-0f61a3efe2a9  NG NGN  Local short-grained rice  fair  quote 1905.43",
+    "  run-7ecad7a8-d9bb-48e6-a1ca-de2638021ee8  US USD  Gasoline (regular)  too_high  quote 9.28",
+    "  run-9e1c14a7-4d57-4894-9e06-2f459f52f03a  GB GBP  Petrol (unleaded)  suspiciously_low  quote 0.64",
+    "  run-a2a5b224-7d78-4d90-95e9-7a0d9cc57fb5  BR BRL  Petrol (gasolina comum)  fair  quote 6.51",
+    "  run-877a1c83-11f0-40a1-8717-2a81ea921071  KE KES  Hammock repair  not_sure_yet",
+    "Price-tag photo",
+    "  run-8d215207-7432-464c-a9fd-7a8626844b3c  read 1400 NGN from tests/fixtures/tag-tomatoes-synthetic.png",
+    "Graph 2 trust-loop, simulated Reppo score",
+    "  run-ee804bdc-15a3-494c-a8eb-f86e050d6c16  Reppo 92 accept  trust 0.45 -> 0.5175 (boosted)",
+    "  run-b711888d-679c-46d0-b620-50b6bc298cd7  next price-check weight 0.5175",
+    "SERV key is not set, so this run stayed on the local executor."
+  ]
+}

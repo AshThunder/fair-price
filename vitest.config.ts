@@ -13,6 +13,8 @@ export default defineConfig({
       SERV_API_KEY: "",
       REPPO_API_KEY: "",
       FAIRPRICE_TELEGRAM_BOT_TOKEN: "",
+      // Live unit tests stub the chat API. They stay on the local graph even if a key is set.
+      FAIRPRICE_GRAPH_EXECUTOR: "local",
     },
     testTimeout: 20000,
     hookTimeout: 30000,
