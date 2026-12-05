@@ -429,6 +429,11 @@ export class SqlStore {
     return rows.map((r) => json<GraphRunLog>(r.data));
   }
 
+  async setObservationOutcome(id: string, status: Observation["status"], trust: number): Promise<void> {
+    await this.init();
+    await this.db.query("update observations set status = $2, trust = $3 where id = $1", [id, status, trust]);
+  }
+
   async close(): Promise<void> {
     await this.db.close();
   }

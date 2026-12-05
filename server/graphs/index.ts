@@ -5,6 +5,7 @@ import type { PriceInput } from "./price-types.js";
 import { localGraphExecutor } from "./runner.js";
 import { ServExecutor } from "./serv-executor.js";
 import { plainTrust, reppoReply, trustLoopGraph, type TrustInput, type TrustOutput } from "./trust-loop.js";
+import { servKey } from "../env.js";
 import {
   GraphExecutionError,
   GraphInputError,
@@ -21,24 +22,35 @@ export type { PriceInput } from "./price-types.js";
 export type { PriceOutput } from "./price-check.js";
 export type { TrustInput, TrustOutput } from "./trust-loop.js";
 
-let executor: GraphExecutor = localGraphExecutor;
+/** A test can pin an executor. Null uses the env rule. */
+let pinned: GraphExecutor | null = null;
 
-export function getGraphExecutor(): GraphExecutor {
-  return executor;
-}
-
-/** Tests inject a failing executor. Pass null to restore the local runner. */
-export function setGraphExecutor(next: GraphExecutor | null): void {
-  executor = next ?? localGraphExecutor;
-}
-
-function selectFromEnv(): GraphExecutor {
-  const choice = (process.env.FAIRPRICE_GRAPH_EXECUTOR ?? "local").toLowerCase();
-  if (choice === "serv") return new ServExecutor();
+/**
+ * ServExecutor when a SERV key is set, unless FAIRPRICE_GRAPH_EXECUTOR=local.
+ * FAIRPRICE_GRAPH_EXECUTOR=serv forces ServExecutor even before a request.
+ * Demo checks stay on the local graph so they never spend a credit.
+ */
+export function chooseExecutor(): GraphExecutor {
+  const choice = (process.env.FAIRPRICE_GRAPH_EXECUTOR ?? "").toLowerCase();
+  if (choice === "local") return localGraphExecutor;
+  if (choice === "serv" || servKey()) return new ServExecutor();
   return localGraphExecutor;
 }
 
-executor = selectFromEnv();
+export function getGraphExecutor(): GraphExecutor {
+  return pinned ?? chooseExecutor();
+}
+
+/** Tests inject a failing executor. Pass null to restore the env rule. */
+export function setGraphExecutor(next: GraphExecutor | null): void {
+  pinned = next;
+}
+
+export function executorFor(demo: boolean): GraphExecutor {
+  if (pinned) return pinned;
+  if (demo) return localGraphExecutor;
+  return chooseExecutor();
+}
 
 export interface PriceCheckResult extends PriceOutput {
   runId: string;
@@ -60,11 +72,16 @@ async function failureLog(graphId: string, err: unknown): Promise<GraphRunLog> {
   const log: GraphRunLog = {
     id: newRunId(),
     graphId,
+    executor: "fallback",
+    servResponseId: null,
     status: "error",
     startedAt: new Date().toISOString(),
     durationMs: 0,
     fallback: true,
     error: err instanceof Error ? err.message.slice(0, 500) : "Graph executor failed",
+    promptTokens: null,
+    completionTokens: null,
+    estimatedCostUsd: null,
     nodes: [],
   };
   await persistRun(log);
@@ -77,7 +94,7 @@ function emergencyPrice(input: PriceInput): PriceOutput {
 
 export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult> {
   try {
-    const { output, log } = await getGraphExecutor().run<PriceOutput>(priceCheckGraph, input);
+    const { output, log } = await executorFor(input.demo).run<PriceOutput>(priceCheckGraph, input);
     return { ...output, runId: log.id, fallback: log.status !== "ok", servMs: agentMillis(log) };
   } catch (err) {
     if (err instanceof GraphInputError) throw err;
@@ -105,7 +122,7 @@ export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult
 
 export async function runTrustLoop(input: TrustInput): Promise<TrustLoopResult> {
   try {
-    const { output, log } = await getGraphExecutor().run<TrustOutput>(trustLoopGraph, input);
+    const { output, log } = await executorFor(input.demo).run<TrustOutput>(trustLoopGraph, input);
     return { ...output, runId: log.id, fallback: log.status !== "ok", reppo: reppoReply(output) };
   } catch (err) {
     let output: TrustOutput;

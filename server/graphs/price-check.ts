@@ -23,6 +23,7 @@ import {
   type GraphNode,
   type NodeRunContext,
 } from "./types.js";
+import { preferPlainAgents } from "./mode.js";
 import type { PriceInput } from "./price-types.js";
 
 const EXPLAINER_SYSTEM = `You are the explanation voice for Fair Price.
@@ -223,8 +224,8 @@ const explainerNode: GraphNode = {
       ctx.note(err instanceof Error ? `Price-tag read failed: ${err.message}` : "Price-tag read failed.");
       photoRead = null;
     }
-    if (input.demo) {
-      ctx.skip("Demo mode does not call a model.");
+    if (input.demo || preferPlainAgents()) {
+      ctx.skip(input.demo ? "Demo mode does not call a model." : "SERV failed, so this step stays on the plain-code text.");
       return { ...input, serv: syntheticServ(input), servError: null, photoRead, agentFailed: false };
     }
     const photoLine =
@@ -272,8 +273,14 @@ const tipsterNode: GraphNode = {
   async run(raw, ctx) {
     const input = raw as Explained;
     const plainTip = () => defaultTip(input.code.label, input.item, input.code.range, input.quote, input.area.country);
-    if (input.demo || input.agentFailed || !input.serv) {
-      ctx.skip(input.demo ? "Demo mode does not call a model." : "Plain-code tip, because the explainer did not run.");
+    if (input.demo || preferPlainAgents() || input.agentFailed || !input.serv) {
+      ctx.skip(
+        input.demo
+          ? "Demo mode does not call a model."
+          : preferPlainAgents()
+            ? "SERV failed, so this step stays on the plain-code tip."
+            : "Plain-code tip, because the explainer did not run.",
+      );
       const tip = plainTip();
       const serv = input.serv && !input.agentFailed ? { ...input.serv, negotiation_tip: tip } : null;
       return finish({ ...input, serv }, serv, "plain");

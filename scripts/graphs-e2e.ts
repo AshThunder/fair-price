@@ -1,11 +1,9 @@
-// Runs graph 1 and graph 2 locally. No SERV or Reppo credits: models are not called,
-// and the Reppo score is simulated inside the trust-loop node.
-// Env is set before any server import. Static imports would run too early.
+// Local graph checks always run. When a SERV key is already in the environment or .env,
+// a short live pass calls the hosted graphs (kept to a few requests). Reppo is not called.
+// Env for the store is set before any server import. Static imports would run too early.
 process.env.FAIRPRICE_STORE = "memory";
 process.env.DATABASE_URL = "";
 process.env.POSTGRES_URL = "";
-process.env.OPENSERV_API_KEY = "";
-process.env.SERV_API_KEY = "";
 process.env.REPPO_API_KEY = "";
 
 import { mkdirSync, writeFileSync } from "node:fs";
@@ -13,6 +11,10 @@ import { resolve } from "node:path";
 
 const { default: app } = await import("../server/app.js");
 const { runPriceCheck, runTrustLoop } = await import("../server/graphs/index.js");
+const { ServExecutor } = await import("../server/graphs/serv-executor.js");
+const { priceCheckGraph } = await import("../server/graphs/price-check.js");
+const { trustLoopGraph } = await import("../server/graphs/trust-loop.js");
+const { servKey } = await import("../server/env.js");
 const { outcomeFromLabel } = await import("../server/graphs/outcomes.js");
 const { getSeed, getStore } = await import("../server/store.js");
 const { codeVerdict, deviceHash } = await import("../shared/engine.js");
@@ -212,6 +214,63 @@ report.trust = {
   nextRunId: again.runId,
   nextWeight: point.weight,
 };
+
+say(servKey() ? "SERV live graphs" : "SERV key is not set, so this run stayed on the local executor.");
+const live: unknown[] = [];
+if (servKey()) {
+  const exec = new ServExecutor();
+  const phone = catalog("rice-local", "NG");
+  const samsung = {
+    quote: 180000,
+    currency: phone.area.currency,
+    item: phone.item,
+    area: phone.area,
+    itemName: "Samsung A15",
+    unit: itemUnit(phone.item, phone.area.country),
+    demo: false,
+    observations: [150000, 160000, 170000, 175000].map((price, i) => ({
+      id: `cmp-${i}`,
+      itemId: phone.item.id,
+      areaId: phone.area.id,
+      price,
+      currency: "NGN",
+      source: "typed" as const,
+      status: "accepted" as const,
+      trust: 0.8,
+      deviceHash: "e2e",
+      createdAt: asOf.toISOString(),
+    })),
+    refs: [],
+    areas: seed.areas,
+    asOf: asOf.toISOString(),
+    photoText: null,
+  };
+  const first = await exec.run(priceCheckGraph, samsung);
+  if (first.log.executor !== "serv") throw new Error(`SERV price check fell back: ${first.log.error ?? "unknown"}`);
+  say(`  ${first.log.servResponseId ?? first.log.id}  ${first.output.final}  cost ${first.log.estimatedCostUsd ?? "n/a"}  ${first.log.durationMs} ms`);
+  live.push({ responseId: first.log.servResponseId, graph: "price-check", cost: first.log.estimatedCostUsd, durationMs: first.log.durationMs, verdict: first.output.outcome });
+
+  const servLoop = await exec.run(trustLoopGraph, {
+    verdictId: verdictId,
+    itemId: rice.item.id,
+    areaId: rice.area.id,
+    price: anchorQuote,
+    currency: rice.area.currency,
+    unit: anchor.unit,
+    itemName: anchor.itemName,
+    deviceHash: deviceHash("graphs-e2e-serv"),
+    demo: false,
+    source: "typed" as const,
+    observations: [],
+    refs: seed.officialRefs,
+    areas: seed.areas,
+    now: asOf.toISOString(),
+  });
+  if (servLoop.log.executor !== "serv") throw new Error(`SERV trust loop fell back: ${servLoop.log.error ?? "unknown"}`);
+  say(`  ${servLoop.log.servResponseId ?? servLoop.log.id}  score ${servLoop.output.score}  trust ${servLoop.output.trustBefore} -> ${servLoop.output.trustAfter}  cost ${servLoop.log.estimatedCostUsd ?? "n/a"}`);
+  live.push({ responseId: servLoop.log.servResponseId, graph: "trust-loop", cost: servLoop.log.estimatedCostUsd, durationMs: servLoop.log.durationMs, score: servLoop.output.score, trustBefore: servLoop.output.trustBefore, trustAfter: servLoop.output.trustAfter });
+}
+report.serv = live;
 
 report.finishedAt = new Date().toISOString();
 report.log = lines;

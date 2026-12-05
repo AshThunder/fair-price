@@ -190,11 +190,16 @@ export interface GraphRunStep {
 export interface GraphRunView {
   id: string;
   graphId: string;
+  executor?: "serv" | "local" | "fallback" | string;
+  servResponseId?: string | null;
   status: "ok" | "fallback" | "error" | string;
   startedAt: string;
   durationMs: number;
   fallback: boolean;
   error: string | null;
+  promptTokens?: number | null;
+  completionTokens?: number | null;
+  estimatedCostUsd?: number | null;
   nodes: GraphRunStep[];
 }
 

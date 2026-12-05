@@ -2,6 +2,7 @@ import type { GraphRunView } from "../api";
 
 const KIND: Record<string, string> = { script: "Code", decision: "Decision", agent: "Agent" };
 const STATUS: Record<string, string> = { ok: "Ran", fallback: "Plain fallback", error: "Failed", skipped: "Skipped" };
+const EXECUTOR: Record<string, string> = { serv: "SERV", local: "Local", fallback: "Fallback" };
 
 function ms(n: number): string {
   if (n < 1000) return `${n} ms`;
@@ -22,22 +23,25 @@ function when(iso: string): string {
 function RunTable({ run }: { run: GraphRunView }) {
   const title = run.graphId === "price-check" ? "Price check" : run.graphId === "trust-loop" ? "Trust loop" : run.graphId;
   const caption = `${title} ${run.id}`;
-  const costTotal = run.nodes.reduce((sum, n) => sum + (n.estimatedCostUsd ?? 0), 0);
-  const anyCost = run.nodes.some((n) => n.estimatedCostUsd != null);
+  const nodeCost = run.nodes.reduce((sum, n) => sum + (n.estimatedCostUsd ?? 0), 0);
+  const anyNodeCost = run.nodes.some((n) => n.estimatedCostUsd != null);
+  const shownCost = run.estimatedCostUsd != null ? run.estimatedCostUsd : anyNodeCost ? nodeCost : null;
   return (
     <section className="graph-run" aria-labelledby={`${run.id}-title`}>
       <div className="graph-run-head">
         <h3 id={`${run.id}-title`} className="graph-run-title">
           {title}
           <span className={`tag tag-${run.status === "ok" ? "live" : run.status === "error" ? "reduced" : "demo"}`}>{STATUS[run.status] ?? run.status}</span>
+          {run.executor ? <span className="tag tag-demo">{EXECUTOR[run.executor] ?? run.executor}</span> : null}
         </h3>
         <p className="muted small">
           {ms(run.durationMs)}
-          {anyCost ? ` · est. ${cost(costTotal)}` : " · cost n/a"}
+          {shownCost != null ? ` · est. ${cost(shownCost)}` : " · cost n/a"}
           {" · "}
           {when(run.startedAt)}
         </p>
       </div>
+      {run.servResponseId ? <p className="mono small">{run.servResponseId}</p> : null}
       {run.error ? <p className="graph-run-error">{run.error}</p> : null}
       {run.fallback ? <p className="muted small">The shopper still got the plain-code answer.</p> : null}
       <div className="graph-scroll" tabIndex={0} role="region" aria-labelledby={`${run.id}-caption`}>

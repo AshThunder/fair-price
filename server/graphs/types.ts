@@ -56,14 +56,24 @@ export interface NodeLog {
   outcome: string | null;
 }
 
+export type GraphExecutorKind = "serv" | "local" | "fallback";
+
 export interface GraphRunLog {
   id: string;
   graphId: string;
+  /** serv: hosted graph answered. local: this process ran the nodes. fallback: SERV failed and the local graph answered. */
+  executor: GraphExecutorKind;
+  /** Responses API id, when SERV returned one. */
+  servResponseId: string | null;
   status: RunStatus;
   startedAt: string;
   durationMs: number;
   fallback: boolean;
   error: string | null;
+  promptTokens: number | null;
+  completionTokens: number | null;
+  /** Provider cost when SERV reports one, otherwise the sum of step estimates. */
+  estimatedCostUsd: number | null;
   nodes: NodeLog[];
 }
 

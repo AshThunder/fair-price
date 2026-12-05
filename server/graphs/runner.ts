@@ -104,11 +104,16 @@ export class LocalGraphExecutor implements GraphExecutor {
     const log: GraphRunLog = {
       id: newRunId(),
       graphId: graph.id,
+      executor: "local",
+      servResponseId: null,
       status: "ok",
       startedAt: new Date(started).toISOString(),
       durationMs: 0,
       fallback: false,
       error: null,
+      promptTokens: null,
+      completionTokens: null,
+      estimatedCostUsd: null,
       nodes: [],
     };
     let current: unknown = input;

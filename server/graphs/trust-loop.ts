@@ -78,7 +78,7 @@ function packFor(stored: StoredVerdict, paid: number): string {
   });
 }
 
-async function runGate(input: TrustInput): Promise<Gated> {
+export async function runGate(input: TrustInput): Promise<Gated> {
   const store = await getStore();
   const now = new Date(input.now);
   const device = await store.getDevice(input.deviceHash);
