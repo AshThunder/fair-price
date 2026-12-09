@@ -71,6 +71,35 @@ describe("the local engine mirrors the tiers", () => {
     expect(v.range.comparables).toBe(3);
   });
 
+  it("Nairobi-like: five prices near 227 are high with a band of about 220.2 to 233.8", () => {
+    const refs = [ref("a", "KE-NAIROBI", 226.96), ref("b", "KE", 227.85), ref("c", "KE", 223.81), ref("d", "KE", 226.51), ref("e", "KE", 225.73)];
+    const v = code(input(refs, []));
+    expect(v.range.confidence).toBe("high");
+    expect(v.range.comparables).toBe(5);
+    const { mid, low, high } = v.range;
+    expect(mid!).toBeCloseTo(227, 0);
+    expect(low!).toBeCloseTo(mid! * 0.97, 1);
+    expect(high!).toBeCloseTo(mid! * 1.03, 1);
+    expect(low!).toBeGreaterThan(219.5);
+    expect(low!).toBeLessThan(221);
+    expect(high!).toBeGreaterThan(233);
+    expect(high!).toBeLessThan(234.5);
+  });
+
+  it("high confidence with identical prices (MAD = 0) keeps the 10 percent band", () => {
+    const v = code(input([ref("a", "KE-NAIROBI", 227), ref("b", "KE-NAIROBI", 227), ref("c", "KE-NAIROBI", 227)], []));
+    expect(v.range.confidence).toBe("high");
+    expect(v.range.low!).toBeCloseTo(227 * 0.9, 5);
+    expect(v.range.high!).toBeCloseTo(227 * 1.1, 5);
+  });
+
+  it("high confidence with a wide spread uses 1.5 x MAD when that is wider than 3 percent", () => {
+    const v = code(input([ref("a", "KE-NAIROBI", 180), ref("b", "KE-NAIROBI", 227), ref("c", "KE-NAIROBI", 280)], []));
+    expect(v.range.confidence).toBe("high");
+    const mid = v.range.mid!;
+    expect(mid - v.range.low!).toBeGreaterThan(mid * 0.03 + 1);
+  });
+
   it("two prices are medium with a band of at least 12 percent", () => {
     const v = code(input([ref("a", "KE-NAIROBI", 227)], [obs("o1", 229, 0.9)]));
     expect(v.range.confidence).toBe("medium");

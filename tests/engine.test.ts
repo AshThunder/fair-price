@@ -96,7 +96,8 @@ describe("range and verdicts against May 2026 anchors", () => {
     expect(range.mid).toBeCloseTo(1182.39, 1);
     expect(classifyQuote(1400, range)).toBe("high");
     const after = codeVerdict(tomatoes, kano, 1400, seed.officialRefs, demos(), seed.areas, asOf);
-    expect(after.label).toBe("fair");
+    // High-confidence band is now max(1.5 x MAD, 3 percent of the middle), so 1400 sits above it.
+    expect(after.label).toBe("high");
     expect(after.range.observationCount).toBe(3);
   });
 
@@ -110,13 +111,13 @@ describe("range and verdicts against May 2026 anchors", () => {
 });
 
 describe("demo confirms move the tomato range", () => {
-  it("calls Kano tomatoes at 1400 high on the seed and fair after demo confirms", () => {
+  it("calls Kano tomatoes at 1400 too high on the seed and, with the tighter high band, after demo confirms too", () => {
     const item = seed.items.find((i) => i.id === "tomatoes")!;
     const area = seed.areas.find((a) => a.id === "NG-KANO")!;
     const before = codeVerdict(item, area, 1400, seed.officialRefs, demos(), seed.areas, asOf, { seedOnly: true });
     const after = codeVerdict(item, area, 1400, seed.officialRefs, demos(), seed.areas, asOf, { includeDemo: true });
     expect(before.label).toBe("high");
-    expect(after.label).toBe("fair");
+    expect(after.label).toBe("high");
   });
 
   it("legacy scoreBenchmark still scores a small case list", () => {
@@ -356,7 +357,9 @@ describe("stale anchors and fallback", () => {
     const seedOnly = codeVerdict(item, kano, 1300, seed.officialRefs, obs, seed.areas, asOf, { seedOnly: true });
     const after = codeVerdict(item, kano, 1300, seed.officialRefs, obs, seed.areas, asOf, { includeDemo: false });
     expect(seedOnly.label).toBe("low");
-    expect(after.label).toBe("fair");
+    // The confirmations still pull the middle to 1430, but the high-confidence band is now tighter,
+    // so a quote of 1300 is below it.
+    expect(after.label).toBe("low");
     expect(after.range.mid).toBe(1430);
   });
 

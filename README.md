@@ -35,7 +35,7 @@ flowchart LR
 
 | Confidence | When | Range |
 | --- | --- | --- |
-| high | 3 or more comparables whose trust weights add up to 1.5 or more | the engine's weighted-median band (at least 15%) |
+| high | 3 or more comparables whose trust weights add up to 1.5 or more | max(1.5 x MAD, 3% of the middle); when every comparable is the same price (MAD = 0), +/-10% |
 | medium | 2 comparables, or 3 or more that carry less weight | at least 12% either side of the middle |
 | low | 1 comparable | at least 20% either side of the middle |
 | none | no comparables | no verdict: the card says "No prices yet for this item here; be the first to report one" |

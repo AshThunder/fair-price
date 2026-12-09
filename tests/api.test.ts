@@ -36,7 +36,7 @@ describe("API", () => {
     expect(body.verdict.mid).toBeCloseTo(1905.43, 0);
   });
 
-  it("shows Kano tomatoes 1400 as high in the seed-only sense but fair after demo confirms", async () => {
+  it("shows Kano tomatoes 1400 as too high, on the seed and after demo confirms, with the tighter high band", async () => {
     const res = await app.request("/api/check", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -49,7 +49,7 @@ describe("API", () => {
       }),
     });
     const body = (await json(res)) as { verdict: { label: string; id: string } };
-    expect(body.verdict.label).toBe("fair");
+    expect(body.verdict.label).toBe("high");
   });
 
   it("accepts paid feedback and rejects a duplicate from the same device", async () => {
