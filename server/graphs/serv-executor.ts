@@ -15,6 +15,8 @@ import { runGate, runScore, type TrustInput, type TrustOutput } from "./trust-lo
 import {
   estimateServGraphCostUsd,
   type DecisionOutcome,
+  GraphExecutionError,
+  GraphInputError,
   type GraphDefinition,
   type GraphExecutor,
   type GraphRunLog,
@@ -56,7 +58,8 @@ interface ServPriceBody {
 
 interface ServTrustBody {
   accepted: boolean;
-  reppoScore: number;
+  /** Null when the hosted graph rejected the payment before scoring it. */
+  reppoScore: number | null;
   oldTrust: number;
   newTrust: number;
 }
@@ -135,7 +138,7 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     observation,
     gateStatus: observation?.status ?? gated.gateStatus,
     evalId: scored.evalId,
-    reppoState: reppoRan ? scored.reppoState : "checked",
+    reppoState: reppoRan ? scored.reppoState : parsed.reppoScore == null ? "none" : "checked",
     reppoMessage: reppoRan ? scored.reppoMessage : "SERV trust loop (Reppo did not run)",
     score: reppoRan ? scored.score : parsed.reppoScore,
     decision: reppoRan ? scored.decision : parsed.accepted ? "accept" : "reject",
@@ -438,9 +441,10 @@ function parsePrice(value: unknown): ServPriceBody {
 function parseTrust(value: unknown): ServTrustBody {
   if (!value || typeof value !== "object") throw new Error("SERV returned malformed output.");
   const row = value as Record<string, unknown>;
-  if (typeof row.accepted !== "boolean" || typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output.");
+  if (typeof row.accepted !== "boolean") throw new Error("SERV returned malformed output.");
+  if (row.reppoScore != null && typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output.");
   if (typeof row.oldTrust !== "number" || typeof row.newTrust !== "number") throw new Error("SERV returned malformed output.");
-  return { accepted: row.accepted, reppoScore: row.reppoScore, oldTrust: row.oldTrust, newTrust: row.newTrust };
+  return { accepted: row.accepted, reppoScore: typeof row.reppoScore === "number" ? row.reppoScore : null, oldTrust: row.oldTrust, newTrust: row.newTrust };
 }
 
 function usageField(body: Record<string, unknown>, key: string): unknown {
@@ -510,8 +514,49 @@ function stepStatus(value: unknown): NodeStatus {
 async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown, started: number): Promise<GraphRunResult<T>> {
   const message = err instanceof Error && err.message ? err.message.slice(0, 1500) : "SERV was unavailable.";
   setPlainAgents(true);
+  const servNode = (): NodeLog => ({
+    nodeId: "serv",
+    kind: "agent",
+    model: graph.id === "trust-loop" ? trustGraphId() : priceGraphId(),
+    durationMs: Math.max(0, Date.now() - started),
+    promptTokens: null,
+    completionTokens: null,
+    estimatedCostUsd: null,
+    status: "error",
+    error: message,
+    note: "SERV attempt failed first.",
+    outcome: null,
+  });
   try {
-    const local = await localGraphExecutor.run<T>(graph, input);
+    let local: GraphRunResult<T>;
+    try {
+      local = await localGraphExecutor.run<T>(graph, input);
+    } catch (localErr) {
+      if (localErr instanceof GraphInputError) throw localErr;
+      // Keep the SERV failure on the same run id the local executor stored, so the log shows both.
+      const base = localErr instanceof GraphExecutionError ? localErr.log : undefined;
+      const localMessage = localErr instanceof Error ? localErr.message.slice(0, 600) : "Local graph failed.";
+      const merged: GraphRunLog = {
+        ...(base ?? {
+          id: newRunId(),
+          graphId: graph.id,
+          servResponseId: null,
+          startedAt: new Date(started).toISOString(),
+          promptTokens: null,
+          completionTokens: null,
+          estimatedCostUsd: null,
+          nodes: [],
+        }),
+        executor: "fallback",
+        status: "error",
+        fallback: true,
+        error: ("SERV: " + message + " | local: " + localMessage).slice(0, 1500),
+        durationMs: Date.now() - started,
+        nodes: [servNode(), ...(base?.nodes ?? [])],
+      };
+      await persistRun(merged);
+      throw new GraphExecutionError(localMessage, merged);
+    }
     const log: GraphRunLog = {
       ...local.log,
       executor: "fallback",
@@ -519,22 +564,7 @@ async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown,
       fallback: true,
       error: message,
       durationMs: Date.now() - started,
-      nodes: [
-        {
-          nodeId: "serv",
-          kind: "agent",
-          model: graph.id === "trust-loop" ? trustGraphId() : priceGraphId(),
-          durationMs: Math.max(0, Date.now() - started - local.log.durationMs),
-          promptTokens: null,
-          completionTokens: null,
-          estimatedCostUsd: null,
-          status: "error",
-          error: message,
-          note: "Local graph answered instead.",
-          outcome: null,
-        },
-        ...local.log.nodes,
-      ],
+      nodes: [{ ...servNode(), durationMs: Math.max(0, Date.now() - started - local.log.durationMs), note: "Local graph answered instead." }, ...local.log.nodes],
     };
     await persistRun(log);
     return { output: local.output, log };

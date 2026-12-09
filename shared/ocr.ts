@@ -34,9 +34,14 @@ export function parsePriceFromText(text: string, currency = "NGN"): PriceHint {
   let m: RegExpExecArray | null;
   while ((m = re.exec(cleaned))) {
     if (m[4]) continue; // a size such as 75cl or 1kg, not a price
-    const prefix = m[1] ?? "";
-    // A bare "n" only counts as a naira mark when it sits right before the digits.
-    if (prefix && /^n$/i.test(prefix) && /\s/.test(m[0].slice(1, 2))) continue;
+    let prefix = m[1] ?? "";
+    if (/^n$/i.test(prefix)) {
+      // A bare "n" is a naira mark only as its own token ("N2,000", "N 2,000"), never the end of a word
+      // such as "lemon 2". A spaced "N 2,000" counts only where the local currency is the naira.
+      const standalone = !/[a-z]/i.test(cleaned[m.index - 1] ?? " ");
+      const spaced = /\s/.test(m[0].slice(1, 2));
+      if (!standalone || (spaced && currency !== "NGN")) prefix = "";
+    }
     const whole = (m[2] ?? "").replace(/[.,](?=\d{3}\b)/g, "").replace(/,/g, "");
     const amount = Number(whole + (m[3] ? "." + m[3] : ""));
     if (Number.isFinite(amount) && amount > 0) found.push({ amount, marked: Boolean(prefix), mark: prefix });

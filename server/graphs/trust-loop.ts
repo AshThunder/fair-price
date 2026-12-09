@@ -219,6 +219,9 @@ const antiGamingNode: GraphNode = {
 const reppoNode: GraphNode = {
   id: "reppo-score",
   kind: "script",
+  // Submitting is quick but Reppo's endpoint can take over 10 seconds to answer. The score itself
+  // arrives later through the sync, so waiting a little longer must not fail the run.
+  timeoutMs: 25_000,
   input: gatedSchema,
   output: scoredSchema,
   async run(raw) {
