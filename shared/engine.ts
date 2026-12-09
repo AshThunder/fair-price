@@ -12,6 +12,7 @@ import type {
   VerdictLabel,
 } from "./types.js";
 import { areaChain, areaFromId, itemUnit, localeFor, money, perUnit } from "./geo.js";
+import { confidenceFrom, MIN_BAND } from "./confidence.js";
 
 export const FAIR_BAND = 0.15;
 export const MIN_SAMPLES_FOR_CERTAIN = 1;
@@ -21,6 +22,9 @@ export const NEW_DEVICE_TRUST = 0.45;
 export const TRUSTED_DEVICE_TRUST = 0.9;
 export const OFFICIAL_BASE_TRUST = 1;
 export const MONTHS_UNTIL_OFFICIAL_HALF = 8;
+/** Evidence from a wider area than the one the engine settled on counts for half as much. */
+export const BROADER_LEVEL_FACTOR = 0.5;
+export const MAX_COMPARABLES = 12;
 
 /** Naira formatting, kept for older callers. Prefer money(amount, currency). */
 export function naira(n: number): string {
@@ -161,14 +165,29 @@ export function buildRange(
   const levels = fallbackLevels(areas, areaId);
   const official = levels.find((l) => itemRefs.some((r) => r.areaId === l.areaId));
   const obs = levels.find((l) => accepted.some((o) => o.areaId === l.areaId));
-  const fallback = official ?? obs;
+  let fallback = official ?? obs;
+  // Nothing on file for this place or its parents. Use the same item's prices from elsewhere in the
+  // same country and currency, at half weight, and say so.
+  let widened = false;
+  let wide: { refs: OfficialRef[]; obs: Observation[] } | null = null;
+  if (!fallback && area) {
+    const inCountry = (id: string) => areaFromId(areas, id)?.country === area.country;
+    const wRefs = itemRefs.filter((r) => inCountry(r.areaId));
+    const wObs = accepted.filter((o) => inCountry(o.areaId));
+    if (wRefs.length + wObs.length > 0) {
+      wide = { refs: wRefs, obs: wObs };
+      fallback = { level: "national", areaId: area.id };
+      widened = true;
+    }
+  }
   if (fallback) {
-    const localRefs = official ? itemRefs.filter((r) => r.areaId === official.areaId) : [];
-    const localObs = obs ? accepted.filter((o) => o.areaId === obs.areaId) : [];
+    const localRefs = wide ? wide.refs : official ? itemRefs.filter((r) => r.areaId === official.areaId) : [];
+    const localObs = wide ? wide.obs : obs ? accepted.filter((o) => o.areaId === obs.areaId) : [];
+    const widenFactor = widened ? BROADER_LEVEL_FACTOR : 1;
 
     const points: EvidencePoint[] = [];
     for (const r of localRefs) {
-      const w = OFFICIAL_BASE_TRUST * officialAgeWeight(r.period, asOf);
+      const w = OFFICIAL_BASE_TRUST * officialAgeWeight(r.period, asOf) * widenFactor;
       points.push({
         id: r.id,
         kind: "official",
@@ -185,7 +204,7 @@ export function buildRange(
         id: o.id,
         kind: "observation",
         price: o.price,
-        weight: Math.max(0.1, Math.min(1.2, o.trust)),
+        weight: Math.max(0.1, Math.min(1.2, o.trust)) * widenFactor,
         label: o.tag === "demo" ? "Demo confirmation" : "Confirmed payment",
       });
     }
@@ -220,6 +239,7 @@ export function buildRange(
       currency,
       points,
       method: "weighted-median with at least a 15 percent band",
+      widened,
     };
   }
 
@@ -236,6 +256,65 @@ export function buildRange(
     points: [],
     method: "no evidence",
   };
+}
+
+export interface Comparable {
+  price: number;
+  trustWeight: number;
+}
+
+const round3 = (n: number) => Math.round(n * 1000) / 1000;
+
+/**
+ * Every price behind a range, with its trust weight: what the engine used, then the official
+ * prices and accepted confirmations from the wider areas of the same country at half weight.
+ * Each row is a stored official price or an accepted confirmation. Nothing is invented.
+ */
+export function comparablesFor(
+  itemId: string,
+  areaId: string,
+  refs: OfficialRef[],
+  observations: Observation[],
+  areas: Area[],
+  asOf: Date,
+  options?: { includeDemo?: boolean; seedOnly?: boolean },
+  prebuilt?: RangeResult,
+): Comparable[] {
+  const area = areaFromId(areas, areaId);
+  const currency = area?.currency ?? "";
+  const sameMoney = (c: string | undefined) => (c ?? currency) === currency;
+  const range = prebuilt ?? buildRange(itemId, areaId, refs, observations, areas, asOf, options);
+  const used = new Set(range.points.map((p) => p.id));
+  const engine: Comparable[] = range.points.map((p) => ({ price: p.price, trustWeight: round3(p.weight) }));
+  const areaIds = new Set(fallbackLevels(areas, areaId).map((l) => l.areaId));
+  const broader: Comparable[] = [];
+  for (const ref of refs) {
+    if (ref.itemId !== itemId || !sameMoney(ref.currency) || !areaIds.has(ref.areaId) || used.has(ref.id)) continue;
+    broader.push({ price: ref.price, trustWeight: round3(OFFICIAL_BASE_TRUST * officialAgeWeight(ref.period, asOf) * BROADER_LEVEL_FACTOR) });
+  }
+  if (!options?.seedOnly) {
+    for (const obs of observations) {
+      if (obs.itemId !== itemId || obs.status !== "accepted" || !sameMoney(obs.currency)) continue;
+      if (options?.includeDemo === false && obs.tag === "demo") continue;
+      if (!areaIds.has(obs.areaId) || used.has(obs.id)) continue;
+      broader.push({ price: obs.price, trustWeight: round3(Math.max(0.1, Math.min(1.2, obs.trust)) * BROADER_LEVEL_FACTOR) });
+    }
+  }
+  broader.sort((a, b) => b.trustWeight - a.trustWeight);
+  return [...engine, ...broader].slice(0, MAX_COMPARABLES);
+}
+
+/** Add the confidence tier to a range and widen the band to the tier's minimum. */
+export function withConfidence(range: RangeResult, comparables: Comparable[]): RangeResult {
+  const total = round3(comparables.reduce((s, c) => s + c.trustWeight, 0));
+  const confidence = confidenceFrom(comparables.length, total);
+  const out: RangeResult = { ...range, confidence, comparables: comparables.length, comparableWeight: total };
+  if (out.mid != null && out.low != null && out.high != null) {
+    const floor = MIN_BAND[confidence];
+    out.low = Math.min(out.low, out.mid * (1 - floor));
+    out.high = Math.max(out.high, out.mid * (1 + floor));
+  }
+  return out;
 }
 
 export function classifyQuote(quote: number, range: RangeResult): VerdictLabel {
@@ -256,9 +335,12 @@ export function codeVerdict(
   asOf: Date,
   options?: { includeDemo?: boolean; seedOnly?: boolean },
 ): CodeVerdict {
-  const range = buildRange(item.id, area.id, refs, observations, areas, asOf, options);
+  const built = buildRange(item.id, area.id, refs, observations, areas, asOf, options);
+  const range = withConfidence(built, comparablesFor(item.id, area.id, refs, observations, areas, asOf, options, built));
   const label = classifyQuote(quote, range);
   const reasonCodes: string[] = [];
+  if (range.widened) reasonCodes.push("country-wide");
+  if (range.confidence) reasonCodes.push("confidence-" + range.confidence);
   if (range.fallback === "none") reasonCodes.push("no-evidence");
   else if (range.fallback === "region") reasonCodes.push("region-fallback");
   else if (range.fallback === "national") reasonCodes.push("national-fallback");

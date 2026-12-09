@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { randomUUID } from "node:crypto";
+import { confidenceReason } from "../shared/confidence.js";
 import { codeVerdict, deviceHash } from "../shared/engine.js";
 import {
   areaFromId,
@@ -176,6 +177,7 @@ app.post("/api/check", async (c) => {
     result = {
       ...plain,
       runId: err instanceof GraphExecutionError && err.log ? err.log.id : "run-plain",
+      executor: "fallback" as const,
       fallback: true,
       servMs: 0,
     };
@@ -201,6 +203,9 @@ app.post("/api/check", async (c) => {
     reasons: result.reasons,
     quotes: result.quotes,
     confidence: result.confidence,
+    reporterHash: deviceHash(body.deviceId || "anonymous"),
+    graphRunId: result.runId,
+    executor: result.executor,
     createdAt: new Date().toISOString(),
     demo,
   };
@@ -328,6 +333,12 @@ function publicVerdict(stored: StoredVerdict, rec?: ReppoRecord | null) {
     tip: stored.tip,
     note: stored.note ?? null,
     confidence: stored.confidence,
+    confidenceReason: confidenceReason(stored.confidence, stored.code.range.comparables ?? stored.code.range.sampleSize, {
+      widened: stored.code.range.widened,
+    }),
+    comparables: stored.code.range.comparables ?? stored.code.range.sampleSize,
+    graphRunId: stored.graphRunId ?? null,
+    executor: stored.executor ?? null,
     servAvailable: Boolean(stored.serv),
     servError: stored.servError ?? null,
     demo: stored.demo,
@@ -352,6 +363,10 @@ app.get("/api/verdict/:id", async (c) => {
   }
   return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)) });
 });
+
+/** Shown when the trust graph rejects a confirmation from the device that made the check. */
+export const SELF_CONFIRM_MESSAGE =
+  "The trust graph did not count this: the same device checked the price and confirmed it. Ranges only move when someone else confirms a price.";
 
 app.post("/api/feedback", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -383,6 +398,8 @@ app.post("/api/feedback", async (c) => {
   let observation: Observation | null = null;
   let reppo: { state: string; message?: string } | null = null;
   let graphRunId: string | undefined;
+  let gateReason: string | null = null;
+  let loopExecutor: string | null = null;
   if (paid !== undefined) {
     // Graph 2. A thrown executor still saves the confirmation through the plain gate.
     const loop = await runTrustLoop({
@@ -394,6 +411,7 @@ app.post("/api/feedback", async (c) => {
       unit: stored.unit,
       itemName: stored.itemName,
       deviceHash: hash,
+      reporterHash: stored.reporterHash ?? null,
       demo,
       source: "typed",
       observations: (await observationsFor(demo, stored.itemId)).filter((o) => (o.currency ?? currency) === currency),
@@ -404,14 +422,18 @@ app.post("/api/feedback", async (c) => {
     observation = loop.observation;
     reppo = loop.reppo;
     graphRunId = loop.runId;
+    gateReason = loop.gateReason;
+    loopExecutor = loop.executor;
   }
 
   return c.json({
     ok: true,
     feedbackId: feedback.id,
-    observation: observation ? { id: observation.id, status: observation.status, reason: observation.note ?? null } : null,
+    observation: observation ? { id: observation.id, status: observation.status, reason: gateReason ?? observation.note ?? null } : null,
     reppo,
     graphRunId,
+    executor: loopExecutor,
+    message: gateReason === "self-confirmation" ? SELF_CONFIRM_MESSAGE : null,
   });
 });
 

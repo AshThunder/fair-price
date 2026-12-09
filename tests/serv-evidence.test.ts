@@ -139,7 +139,8 @@ describe("what SERV's answer does to the evidence on the card", () => {
     expect(output.code.range.high).not.toBeNull();
     expect(output.code.range.sampleSize).toBe(1);
     expect(output.code.range.thin).toBe(true);
-    expect(output.reasons[0]).toMatch(/2 comparable prices and needs 3/);
+    expect(output.reasons[0]).not.toMatch(/needs 3/);
+    expect(output.confidence).toBe("medium");
   });
 
   it("does not add the three-price sentence when enough prices were sent", async () => {

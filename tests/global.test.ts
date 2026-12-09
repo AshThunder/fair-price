@@ -76,11 +76,13 @@ describe("currencies never mix", () => {
     expect(range.mid).toBeCloseTo(227.85, 1);
   });
 
-  it("says not sure yet for India towns with no figure at all", () => {
+  it("uses the country's other prices at half weight for an India town with no figure of its own", () => {
     const pms = seed.items.find((i) => i.id === "pms")!;
     const lucknow = resolveArea(seed.areas, { country: "IN", place: "Lucknow" })!;
     const range = buildRange(pms.id, lucknow.id, seed.officialRefs, [], seed.areas, new Date("2026-11-12"));
-    expect(range.mid).toBeNull();
+    expect(range.mid).not.toBeNull();
+    expect(range.widened).toBe(true);
+    expect(range.points.every((p) => p.weight <= 0.5)).toBe(true);
   });
 });
 

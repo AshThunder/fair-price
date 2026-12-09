@@ -1,3 +1,5 @@
+import type { Confidence } from "./confidence.js";
+
 export type VerdictLabel = "fair" | "high" | "low" | "uncertain";
 
 /** country > region (state, province, zone) > city. Areas never cross a country. */
@@ -151,6 +153,13 @@ export interface RangeResult {
   currency: string;
   points: EvidencePoint[];
   method: string;
+  /** True when nothing was on file for this place or its parents, so prices from elsewhere in the country were used at half weight. */
+  widened?: boolean;
+  /** How many comparable prices stand behind the range, wider areas included. */
+  comparables?: number;
+  /** Their trust weights added together. */
+  comparableWeight?: number;
+  confidence?: Confidence;
 }
 
 export interface CodeVerdict {
@@ -194,7 +203,13 @@ export interface StoredVerdict {
   note?: string | null;
   reasons: string[];
   quotes: string[];
-  confidence: "low" | "medium" | "high";
+  confidence: Confidence;
+  /** Hash of the device that ran the check. It is the original reporter when someone confirms the price. */
+  reporterHash?: string;
+  /** The graph run that answered this check, so the card can link to it on /metrics. */
+  graphRunId?: string;
+  /** Who answered: the hosted SERV graph, the local graph, or the local fallback after an outage. */
+  executor?: "serv" | "local" | "fallback";
   createdAt: string;
   demo: boolean;
   reppoEvalId?: string;

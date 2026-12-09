@@ -17,7 +17,10 @@ export interface TrustInput {
   currency: string;
   unit: string;
   itemName?: string | null;
+  /** The confirming device: whoever pressed I paid this. */
   deviceHash: string;
+  /** The device that ran the check, the original reporter of the quote. */
+  reporterHash?: string | null;
   demo: boolean;
   source: Observation["source"];
   observations: Observation[];

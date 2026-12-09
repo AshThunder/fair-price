@@ -54,12 +54,15 @@ export function executorFor(demo: boolean): GraphExecutor {
 
 export interface PriceCheckResult extends PriceOutput {
   runId: string;
+  /** Who answered: the hosted SERV graph, the local graph, or the local fallback after an outage. */
+  executor: GraphRunLog["executor"];
   fallback: boolean;
   servMs: number;
 }
 
 export interface TrustLoopResult extends TrustOutput {
   runId: string;
+  executor: GraphRunLog["executor"];
   fallback: boolean;
   reppo: { state: string; message?: string } | null;
 }
@@ -95,7 +98,7 @@ function emergencyPrice(input: PriceInput): PriceOutput {
 export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult> {
   try {
     const { output, log } = await executorFor(input.demo).run<PriceOutput>(priceCheckGraph, input);
-    return { ...output, runId: log.id, fallback: log.status !== "ok", servMs: agentMillis(log) };
+    return { ...output, runId: log.id, executor: log.executor, fallback: log.status !== "ok", servMs: agentMillis(log) };
   } catch (err) {
     if (err instanceof GraphInputError) throw err;
     let output: PriceOutput;
@@ -114,6 +117,7 @@ export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult
       ...output,
       photoRead: (output.photoRead ?? null) as PriceHint | null,
       runId: log.id,
+      executor: "fallback",
       fallback: true,
       servMs: 0,
     };
@@ -123,7 +127,7 @@ export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult
 export async function runTrustLoop(input: TrustInput): Promise<TrustLoopResult> {
   try {
     const { output, log } = await executorFor(input.demo).run<TrustOutput>(trustLoopGraph, input);
-    return { ...output, runId: log.id, fallback: log.status !== "ok", reppo: reppoReply(output) };
+    return { ...output, runId: log.id, executor: log.executor, fallback: log.status !== "ok", reppo: reppoReply(output) };
   } catch (err) {
     let output: TrustOutput;
     try {
@@ -131,10 +135,10 @@ export async function runTrustLoop(input: TrustInput): Promise<TrustLoopResult> 
     } catch {
       const log = err instanceof GraphExecutionError && err.log ? err.log : await failureLog("trust-loop", err);
       const empty = await blankTrust(input);
-      return { ...empty, runId: log.id, fallback: true, reppo: null };
+      return { ...empty, runId: log.id, executor: "fallback", fallback: true, reppo: null };
     }
     const log = err instanceof GraphExecutionError && err.log ? err.log : await failureLog("trust-loop", err);
-    return { ...output, runId: log.id, fallback: true, reppo: reppoReply(output) };
+    return { ...output, runId: log.id, executor: "fallback", fallback: true, reppo: reppoReply(output) };
   }
 }
 
