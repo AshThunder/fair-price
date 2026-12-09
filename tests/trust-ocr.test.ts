@@ -150,11 +150,10 @@ describe("a failed SERV attempt stays on the run log", () => {
   });
 });
 
-describe("the SERV trust graph rejecting a payment", () => {
-  it("accepts a null score from the hosted graph and records the rejection", async () => {
+describe("the SERV trust graph answering with a null score", () => {
+  it("falls back to the local run and says on the log what the hosted graph answered", async () => {
     await savedVerdict("v-trust-ocr-2");
     process.env.SERV_API_KEY = "test-key";
-    process.env.REPPO_API_KEY = "reppo-test";
     const fetchMock = vi.fn(async () =>
       jsonResponse({
         id: "resp_trust_rej",
@@ -163,14 +162,11 @@ describe("the SERV trust graph rejecting a payment", () => {
       }),
     );
     vi.stubGlobal("fetch", fetchMock);
-    const { output, log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, trustInput("v-trust-ocr-2"));
-    expect(log.executor).toBe("serv");
-    expect(log.status).toBe("ok");
-    expect(log.servResponseId).toBe("resp_trust_rej");
-    expect(output.observation?.status).toBe("rejected");
-    expect(output.score).toBeNull();
-    expect(output.reppoState).toBe("none");
-    expect(fetchMock).toHaveBeenCalledTimes(1);
+    const { log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, trustInput("v-trust-ocr-2"));
+    expect(log.executor).toBe("fallback");
+    expect(log.error).toMatch(/SERV trust graph rejected the payment \(reppoScore null\).*"accepted":false/);
+    expect(log.nodes[0]?.nodeId).toBe("serv");
+    expect(log.nodes[0]?.error).toMatch(/reppoScore null/);
   });
 });
 

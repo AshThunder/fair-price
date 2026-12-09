@@ -58,8 +58,7 @@ interface ServPriceBody {
 
 interface ServTrustBody {
   accepted: boolean;
-  /** Null when the hosted graph rejected the payment before scoring it. */
-  reppoScore: number | null;
+  reppoScore: number;
   oldTrust: number;
   newTrust: number;
 }
@@ -138,7 +137,7 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     observation,
     gateStatus: observation?.status ?? gated.gateStatus,
     evalId: scored.evalId,
-    reppoState: reppoRan ? scored.reppoState : parsed.reppoScore == null ? "none" : "checked",
+    reppoState: reppoRan ? scored.reppoState : "checked",
     reppoMessage: reppoRan ? scored.reppoMessage : "SERV trust loop (Reppo did not run)",
     score: reppoRan ? scored.score : parsed.reppoScore,
     decision: reppoRan ? scored.decision : parsed.accepted ? "accept" : "reject",
@@ -441,10 +440,14 @@ function parsePrice(value: unknown): ServPriceBody {
 function parseTrust(value: unknown): ServTrustBody {
   if (!value || typeof value !== "object") throw new Error("SERV returned malformed output.");
   const row = value as Record<string, unknown>;
-  if (typeof row.accepted !== "boolean") throw new Error("SERV returned malformed output.");
-  if (row.reppoScore != null && typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output.");
+  const excerpt = JSON.stringify(row).slice(0, 300);
+  if (typeof row.accepted !== "boolean") throw new Error("SERV returned malformed output: " + excerpt);
+  // The hosted graph answers a payment it rejects with reppoScore null. Say so, so the fallback log shows
+  // what the graph decided, instead of a bare "malformed output".
+  if (row.reppoScore === null) throw new Error("SERV trust graph rejected the payment (reppoScore null): " + excerpt);
+  if (typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output: " + excerpt);
   if (typeof row.oldTrust !== "number" || typeof row.newTrust !== "number") throw new Error("SERV returned malformed output.");
-  return { accepted: row.accepted, reppoScore: typeof row.reppoScore === "number" ? row.reppoScore : null, oldTrust: row.oldTrust, newTrust: row.newTrust };
+  return { accepted: row.accepted, reppoScore: row.reppoScore, oldTrust: row.oldTrust, newTrust: row.newTrust };
 }
 
 function usageField(body: Record<string, unknown>, key: string): unknown {
