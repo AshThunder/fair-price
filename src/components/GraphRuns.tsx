@@ -16,8 +16,48 @@ function cost(n: number | null): string {
   return `$${n.toFixed(4)}`;
 }
 
+function tokens(n: number | null | undefined): string {
+  return n == null ? "n/a" : n.toLocaleString();
+}
+
 function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+}
+
+function HostedDesign({ run, title }: { run: GraphRunView; title: string }) {
+  const steps = run.designSteps ?? [];
+  const decision = run.nodes[0]?.outcome;
+  return (
+    <div className="graph-scroll" tabIndex={0} role="region" aria-labelledby={run.id + "-design"}>
+      <table className="graph-steps">
+        <caption id={run.id + "-design"} className="graph-caption">
+          {title} graph design. Run on SERV as one hosted graph: SERV returns one total for the run, not per-step timings, so the steps below
+          are the design, not a measurement
+        </caption>
+        <thead>
+          <tr>
+            <th scope="col">Step</th>
+            <th scope="col">Kind</th>
+            <th scope="col">Model</th>
+          </tr>
+        </thead>
+        <tbody>
+          {steps.map((n) => (
+            <tr key={n.nodeId}>
+              <th scope="row">{n.nodeId}</th>
+              <td data-label="Kind">{KIND[n.kind] ?? n.kind}</td>
+              <td data-label="Model">{n.model ?? "None, plain code"}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="muted small">
+        This run: {tokens(run.promptTokens)} tokens in, {tokens(run.completionTokens)} out
+        {run.costBasis === "estimate" ? ", cost is an estimate (tokens times the model rate, an upper bound)" : ""}
+        {decision ? " · outcome " + decision.replace(/_/g, " ") : ""}
+      </p>
+    </div>
+  );
 }
 
 function RunTable({ run }: { run: GraphRunView }) {
@@ -25,6 +65,7 @@ function RunTable({ run }: { run: GraphRunView }) {
   const caption = `${title} ${run.id}`;
   const nodeCost = run.nodes.reduce((sum, n) => sum + (n.estimatedCostUsd ?? 0), 0);
   const anyNodeCost = run.nodes.some((n) => n.estimatedCostUsd != null);
+  const hostedDesign = run.executor === "serv" && (run.designSteps?.length ?? 0) > 0 && run.nodes.length <= 1;
   const shownCost = run.estimatedCostUsd != null ? run.estimatedCostUsd : anyNodeCost ? nodeCost : null;
   return (
     <section className="graph-run" aria-labelledby={`${run.id}-title`}>
@@ -36,7 +77,7 @@ function RunTable({ run }: { run: GraphRunView }) {
         </h3>
         <p className="muted small">
           {ms(run.durationMs)}
-          {shownCost != null ? ` · est. ${cost(shownCost)}` : " · cost n/a"}
+          {shownCost != null ? " · " + (run.costBasis === "reported" ? "cost " : "est. ") + cost(shownCost) : " · cost n/a"}
           {" · "}
           {when(run.startedAt)}
         </p>
@@ -44,7 +85,8 @@ function RunTable({ run }: { run: GraphRunView }) {
       {run.servResponseId ? <p className="mono small">{run.servResponseId}</p> : null}
       {run.error ? <p className="graph-run-error">{run.error}</p> : null}
       {run.fallback ? <p className="muted small">The shopper still got the plain-code answer.</p> : null}
-      <div className="graph-scroll" tabIndex={0} role="region" aria-labelledby={`${run.id}-caption`}>
+      {hostedDesign ? <HostedDesign run={run} title={title} /> : null}
+      <div className="graph-scroll" tabIndex={0} role="region" aria-labelledby={run.id + "-caption"} hidden={hostedDesign}>
         <table className="graph-steps">
           <caption id={`${run.id}-caption`} className="graph-caption">
             {caption}

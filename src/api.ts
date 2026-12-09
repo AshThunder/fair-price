@@ -200,6 +200,8 @@ export interface GraphRunView {
   promptTokens?: number | null;
   completionTokens?: number | null;
   estimatedCostUsd?: number | null;
+  costBasis?: "reported" | "estimate" | null;
+  designSteps?: { nodeId: string; kind: "script" | "decision" | "agent"; model: string | null }[];
   nodes: GraphRunStep[];
 }
 
@@ -288,6 +290,7 @@ export const api = {
     deviceId: string;
     demo: boolean;
     source: "typed" | "photo-confirmed";
+    priceTagPhotoText?: string;
   }) => json<{ verdict: PublicVerdict }>("/api/check", { method: "POST", body: JSON.stringify(input) }),
   verdict: (id: string) => json<{ verdict: PublicVerdict }>(`/api/verdict/${encodeURIComponent(id)}`),
   feedback: (input: { verdictId: string; kind: "paid" | "fair" | "not-fair"; paid?: number; deviceId: string; demo: boolean }) =>

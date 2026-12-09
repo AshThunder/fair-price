@@ -132,6 +132,8 @@ app.post("/api/check", async (c) => {
     deviceId?: string;
     demo?: boolean | string;
     source?: "typed" | "photo-confirmed" | "telegram";
+    /** Text the browser read off a price tag. Optional; forwarded to the price-check graph. */
+    priceTagPhotoText?: string;
   };
   if (rateLimited(c, "check", body.deviceId, 30, 10 * 60_000)) {
     return c.json({ error: "Too many checks in a short time. Try again in a few minutes." }, 429);
@@ -160,6 +162,7 @@ app.post("/api/check", async (c) => {
     refs: seed.officialRefs,
     areas: seed.areas,
     asOf: asOf.toISOString(),
+    photoText: typeof body.priceTagPhotoText === "string" ? body.priceTagPhotoText.replace(/\s+/g, " ").trim().slice(0, 500) || null : null,
   };
   // Graph 1. If the executor throws, runPriceCheck serves the plain-code band and rule verdict.
   let result: Awaited<ReturnType<typeof runPriceCheck>>;

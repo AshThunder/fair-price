@@ -123,7 +123,7 @@ export async function runGate(input: TrustInput): Promise<Gated> {
   return { ...input, observation, gateStatus: observation.status, gateReason: gate.reason };
 }
 
-async function runScore(input: Gated): Promise<Scored> {
+export async function runScore(input: Gated): Promise<Scored> {
   const blank: Scored = {
     ...input,
     evalId: null,
