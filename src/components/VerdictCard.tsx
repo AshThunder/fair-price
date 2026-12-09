@@ -44,7 +44,7 @@ function RangeRuler({ v, onReport }: { v: PublicVerdict; onReport: () => void })
     return (
       <div className="range-empty">
         <p className="range-empty-title">No prices yet for this item here; be the first to report one</p>
-        <p>The SERV graph found no prices to compare with, and Ada does not guess one.</p>
+        <p>No prices were found to compare with, and Ada does not guess one.</p>
         <p className="muted small">Report what you pay and the next person nearby gets a real range.</p>
         <button type="button" className="btn btn-leaf" onClick={onReport}>
           Report a price
@@ -242,7 +242,7 @@ export function VerdictCard({
       ) : null}
 
       <p className="stack-line">
-        <span>{STACK_LINE[verdict.label]}</span>
+        <span>{verdict.label === "uncertain" && verdict.confidence === "none" ? "No prices to compare with" : STACK_LINE[verdict.label]}</span>
         <span aria-hidden="true">·</span>
         <span>Prices gathered by Fair Price engine</span>
         <span aria-hidden="true">·</span>
