@@ -1,4 +1,5 @@
 import type { GraphRunView } from "../api";
+import { ConfidenceBadge } from "./Confidence";
 
 const KIND: Record<string, string> = { script: "Code", decision: "Decision", agent: "Agent" };
 const STATUS: Record<string, string> = { ok: "Ran", fallback: "Plain fallback", error: "Failed", skipped: "Skipped" };
@@ -60,7 +61,7 @@ function HostedDesign({ run, title }: { run: GraphRunView; title: string }) {
   );
 }
 
-function RunTable({ run }: { run: GraphRunView }) {
+export function RunTable({ run }: { run: GraphRunView }) {
   const title = run.graphId === "price-check" ? "Price check" : run.graphId === "trust-loop" ? "Trust loop" : run.graphId;
   const caption = `${title} ${run.id}`;
   const nodeCost = run.nodes.reduce((sum, n) => sum + (n.estimatedCostUsd ?? 0), 0);
@@ -68,7 +69,7 @@ function RunTable({ run }: { run: GraphRunView }) {
   const hostedDesign = run.executor === "serv" && (run.designSteps?.length ?? 0) > 0 && run.nodes.length <= 1;
   const shownCost = run.estimatedCostUsd != null ? run.estimatedCostUsd : anyNodeCost ? nodeCost : null;
   return (
-    <section className="graph-run" aria-labelledby={`${run.id}-title`}>
+    <section className="graph-run" id={"run-" + run.id} aria-labelledby={`${run.id}-title`}>
       <div className="graph-run-head">
         <h3 id={`${run.id}-title`} className="graph-run-title">
           {title}
@@ -82,6 +83,7 @@ function RunTable({ run }: { run: GraphRunView }) {
           {when(run.startedAt)}
         </p>
       </div>
+      {run.confidence ? <ConfidenceBadge confidence={run.confidence} /> : null}
       {run.servResponseId ? <p className="mono small">{run.servResponseId}</p> : null}
       {run.error ? <p className="graph-run-error">{run.error}</p> : null}
       {run.fallback ? <p className="muted small">The shopper still got the plain-code answer.</p> : null}

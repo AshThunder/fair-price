@@ -82,7 +82,7 @@ export const priceOutputSchema = explainedSchema.extend({
   note: z.string().nullable(),
   reasons: z.array(z.string()),
   quotes: z.array(z.string()),
-  confidence: z.enum(["low", "medium", "high"]),
+  confidence: z.enum(["none", "low", "medium", "high"]),
   guess: z.object({ low: z.number(), high: z.number() }).nullable(),
   tipQuality: z.enum(["pass", "replaced", "plain"]),
 });

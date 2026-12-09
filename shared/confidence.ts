@@ -39,7 +39,7 @@ export function confidenceReason(confidence: Confidence, count: number, opts?: {
   if (opts?.estimate) return "Estimate, no local prices yet";
   const prices = count === 1 ? "1 price" : `${count} prices`;
   const wide = opts?.widened ? ", from other places in the country" : "";
-  if (confidence === "none") return "No prices for this item here yet";
+  if (confidence === "none") return "Be the first to report one";
   if (confidence === "high") return `Based on ${prices}${wide}`;
   if (confidence === "medium") return count >= HIGH_MIN_COMPARABLES ? `Based on ${prices}${wide}, some with less weight` : `Based on ${prices}${wide}`;
   return `Based on ${prices}${wide}, so the range is wide`;

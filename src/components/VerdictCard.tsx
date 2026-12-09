@@ -4,6 +4,7 @@ import { api, money, type PublicVerdict } from "../api";
 import { currencySymbol } from "../catalog";
 import { perUnit } from "../../shared/geo";
 import { getDeviceId } from "../device";
+import { ConfidenceBadge, ServLine } from "./Confidence";
 import { Mascot } from "./Mascot";
 import { ReppoCard } from "./Reppo";
 
@@ -11,15 +12,20 @@ const STAMP: Record<PublicVerdict["label"], string> = {
   fair: "Fair price",
   high: "Too high",
   low: "Suspiciously low",
-  uncertain: "Not sure yet",
+  uncertain: "Needs more prices",
 };
+
+/** With no prices at all the stamp says so; with a few that SERV would not call, it asks for more. */
+function stampFor(v: PublicVerdict): string {
+  return v.label === "uncertain" && v.confidence === "none" ? "No prices yet" : STAMP[v.label];
+}
 
 // One short line per verdict on what each part of the stack did.
 const STACK_LINE: Record<PublicVerdict["label"], string> = {
   fair: "Inside the usual range",
   high: "Above the usual range",
   low: "Below the usual range",
-  uncertain: "Too few comparable prices to call it",
+  uncertain: "Needs more prices to call it",
 };
 
 const FALLBACK_NOTE: Record<string, string> = {
@@ -30,23 +36,19 @@ const FALLBACK_NOTE: Record<string, string> = {
   none: "no figures yet",
 };
 
-function RangeRuler({ v }: { v: PublicVerdict }) {
+function RangeRuler({ v, onReport }: { v: PublicVerdict; onReport: () => void }) {
   const reduce = useReducedMotion();
   const fmt = (n: number) => money(n, v.currency, v.locale);
   const thinBand = v.label === "uncertain" && v.low != null && v.high != null && v.mid != null;
   if (v.low == null || v.high == null || v.mid == null) {
     return (
       <div className="range-empty">
-        <p className="range-empty-title">Not sure yet, be the first to confirm</p>
-        {v.guess ? (
-          <p>
-            Ada's rough guess: <strong className="figure">{fmt(v.guess.low)}</strong> to{" "}
-            <strong className="figure">{fmt(v.guess.high)}</strong>. That is a guess from SERV Reasoning, not local data.
-          </p>
-        ) : (
-          <p>There are no local prices for this here yet.</p>
-        )}
-        <p className="muted small">Confirm what you pay and the next person nearby gets a real range.</p>
+        <p className="range-empty-title">No prices yet for this item here; be the first to report one</p>
+        <p>The SERV graph found no prices to compare with, and Ada does not guess one.</p>
+        <p className="muted small">Report what you pay and the next person nearby gets a real range.</p>
+        <button type="button" className="btn btn-leaf" onClick={onReport}>
+          Report a price
+        </button>
       </div>
     );
   }
@@ -79,7 +81,7 @@ function RangeRuler({ v }: { v: PublicVerdict }) {
       </figcaption>
       {thinBand ? (
         <p className="muted small">
-          Based on {v.sampleSize} {v.sampleSize === 1 ? "price" : "prices"}, too few to call it. Confirm what you pay to firm this up.
+          Based on {v.comparables} {v.comparables === 1 ? "price" : "prices"}, too few for SERV to call it. Confirm what you pay to firm this up.
         </p>
       ) : null}
     </figure>
@@ -116,6 +118,7 @@ export function VerdictCard({
   const symbol = currencySymbol(verdict.currency, verdict.locale);
   const ids = useId();
   const [paid, setPaid] = useState(String(verdict.quote));
+  const paidRef = useRef<HTMLInputElement | null>(null);
   const [note, setNote] = useState<{ tone: "ok" | "warn"; text: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
@@ -154,7 +157,8 @@ export function VerdictCard({
     try {
       const result = await api.feedback({ verdictId: verdict.id, kind, paid: kind === "paid" ? amount : undefined, deviceId: getDeviceId(), demo });
       const status = result.observation?.status;
-      if (status === "rejected") setNote({ tone: "warn", text: "You already confirmed this item here today, so this one was not counted" });
+      if (status === "rejected" && result.message) setNote({ tone: "warn", text: result.message });
+      else if (status === "rejected") setNote({ tone: "warn", text: "This one was not counted: you already confirmed this item here today, or the trust graph rejected it" });
       else if (status === "quarantine") setNote({ tone: "warn", text: "That amount is far from what others paid, so it is on hold until more prices agree" });
       else
         setNote({
@@ -197,8 +201,9 @@ export function VerdictCard({
             animate={{ scale: 1, rotate: -3, opacity: 1 }}
             transition={reduce ? { duration: 0 } : { type: "spring", stiffness: 500, damping: 18, delay: 0.1 }}
           >
-            {STAMP[verdict.label]}
+            {stampFor(verdict)}
           </motion.p>
+          <ConfidenceBadge confidence={verdict.confidence} reason={verdict.confidenceReason} />
           <h2 id={`${ids}-title`} className="verdict-title">
             <span className="figure">{fmt(verdict.quote)}</span> for {verdict.itemName.toLowerCase()}
           </h2>
@@ -206,10 +211,16 @@ export function VerdictCard({
             {verdict.areaName === verdict.countryName ? verdict.countryName : `${verdict.areaName}, ${verdict.countryName}`}, {perUnit(verdict.unit)}
           </p>
         </div>
-        {showMascot ? <Mascot mood={verdict.label} size={104} label={`Ada reacts: ${STAMP[verdict.label]}`} /> : null}
+        {showMascot ? <Mascot mood={verdict.label} size={104} label={`Ada reacts: ${stampFor(verdict)}`} /> : null}
       </div>
 
-      <RangeRuler v={verdict} />
+      <RangeRuler
+        v={verdict}
+        onReport={() => {
+          paidRef.current?.scrollIntoView({ behavior: reduce ? "auto" : "smooth", block: "center" });
+          paidRef.current?.focus();
+        }}
+      />
 
       <ul className="reasons">
         {verdict.reasons.map((r) => (
@@ -233,12 +244,12 @@ export function VerdictCard({
       <p className="stack-line">
         <span>{STACK_LINE[verdict.label]}</span>
         <span aria-hidden="true">·</span>
-        <span>Range by Fair Price engine</span>
-        <span aria-hidden="true">·</span>
-        <span>{verdict.demo ? "Demo text, no SERV call" : verdict.servAvailable ? "Explained by SERV" : "SERV unavailable"}</span>
+        <span>Prices gathered by Fair Price engine</span>
         <span aria-hidden="true">·</span>
         <span>{verdict.reppo?.state === "checked" ? `Judged by Reppo, ${Math.round(verdict.reppo.score ?? 0)}/100` : "Reppo judges it once you confirm"}</span>
       </p>
+
+      <ServLine executor={verdict.executor} runId={verdict.graphRunId} demo={verdict.demo} />
 
       <details className="evidence">
         <summary>Where this range comes from</summary>
@@ -251,11 +262,11 @@ export function VerdictCard({
             <li key={q}>{q}</li>
           ))}
           <li>
-            {verdict.demo
-              ? "Demo mode: the verdict uses the engine's range and seeded data"
-              : verdict.servAvailable
-                ? "Explanation and tip written by SERV Reasoning; the verdict follows the Fair Price engine's range"
-                : "SERV Reasoning was unavailable, so this uses the Fair Price engine's range only"}
+            {verdict.executor === "serv"
+              ? "Verdict, confidence, explanation and tip come from the hosted SERV graph. The Fair Price engine only gathers the prices it reads"
+              : verdict.demo
+                ? "Demo mode: the local graph answered from seeded data, with no SERV call"
+                : "SERV graph was unavailable, so the local fallback answered from the Fair Price engine's range"}
           </li>
         </ul>
       </details>
@@ -267,6 +278,7 @@ export function VerdictCard({
             <span aria-hidden="true">{symbol}</span>
             <input
               aria-label={`Amount you paid, in ${verdict.currency}`}
+              ref={paidRef}
               inputMode="decimal"
               value={paid}
               onChange={(e) => setPaid(e.target.value)}

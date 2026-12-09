@@ -98,6 +98,7 @@ function emergencyPrice(input: PriceInput): PriceOutput {
 export async function runPriceCheck(input: PriceInput): Promise<PriceCheckResult> {
   try {
     const { output, log } = await executorFor(input.demo).run<PriceOutput>(priceCheckGraph, input);
+    if (output.confidence) await persistRun({ ...log, confidence: output.confidence });
     return { ...output, runId: log.id, executor: log.executor, fallback: log.status !== "ok", servMs: agentMillis(log) };
   } catch (err) {
     if (err instanceof GraphInputError) throw err;

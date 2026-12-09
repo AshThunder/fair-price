@@ -49,18 +49,18 @@ export const STACK = [
   {
     key: "engine",
     step: "1",
-    title: "Fair Price engine finds the usual range",
+    title: "Fair Price engine gathers the prices",
     who: "Our own code",
-    body: "It starts from cited public prices for your country, city or region, then mixes in payments people nearby confirmed. Trusted, recent confirmations count more. It never mixes currencies.",
+    body: "It collects cited public prices for your country, city or region and payments people nearby confirmed. If your place has none, it sends the country's other prices at half weight. It never mixes currencies, and it sends everything to SERV to decide.",
     Art: EngineArt,
     tone: "sun",
   },
   {
     key: "serv",
     step: "2",
-    title: "SERV Reasoning explains it",
-    who: "OpenServ",
-    body: "SERV reads your quote against that range and the local data, then writes why the price looks fair, high or low and a haggling tip. With no local data, it gives a rough guess and says so.",
+    title: "SERV graphs decide",
+    who: "OpenServ SERV graphs",
+    body: "The price-check graph checks the quote, finds the range, decides fair, too high or suspiciously low, says how confident it is, and writes the reasons and a haggling tip. With no prices at all it says so instead of guessing.",
     Art: ServArt,
     tone: "lagoon",
   },
@@ -119,10 +119,57 @@ export function HowPage() {
       <section className="page-head">
         <div>
           <h1>How Fair Price works</h1>
-          <p className="muted">A fair price check for anything, anywhere. Three parts, each with one job</p>
+          <p className="muted">A fair price check for anything, anywhere. SERV graphs make the decisions, Reppo judges the confirmations</p>
         </div>
       </section>
       <HowItWorks />
+      <article className="card how-flow" aria-labelledby="graphs-title">
+        <h2 id="graphs-title" className="section-title">
+          The two SERV graphs
+        </h2>
+        <p className="muted small">
+          Each graph is split into small nodes. A <strong>script</strong> node is plain code for what must be exact. A <strong>decision</strong> node
+          picks one branch. An <strong>agent</strong> node is a small model that writes words or scores. Every result card links to the run that
+          produced it on <Link to="/metrics">Metrics</Link>.
+        </p>
+        <div className="how-graphs">
+          <table>
+            <caption>Price check</caption>
+            <thead>
+              <tr>
+                <th scope="col">Node</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Job</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">validate</th><td>Script</td><td>Checks the quote and the currency</td></tr>
+              <tr><th scope="row">range</th><td>Script</td><td>Weighted median of the prices sent in</td></tr>
+              <tr><th scope="row">verdict</th><td>Decision</td><td>Fair, too high, suspiciously low, or no prices yet, with a confidence level</td></tr>
+              <tr><th scope="row">explainer</th><td>Agent</td><td>Plain-words reasons, and the price-tag reading</td></tr>
+              <tr><th scope="row">tipster</th><td>Agent</td><td>One haggling sentence, checked against the verdict</td></tr>
+            </tbody>
+          </table>
+          <table>
+            <caption>Trust loop</caption>
+            <thead>
+              <tr>
+                <th scope="col">Node</th>
+                <th scope="col">Kind</th>
+                <th scope="col">Job</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr><th scope="row">anti-gaming</th><td>Script</td><td>Duplicates, outliers, and a person confirming their own check</td></tr>
+              <tr><th scope="row">scorer</th><td>Agent</td><td>Rates how accurate the confirmed price is</td></tr>
+              <tr><th scope="row">trust-update</th><td>Script</td><td>Moves the confirmation's trust toward that rating</td></tr>
+            </tbody>
+          </table>
+        </div>
+        <p className="muted small">
+          If SERV is down, a local copy of the graphs answers and the card says so. That is only an outage fallback.
+        </p>
+      </article>
       <article className="card how-flow" aria-labelledby="flow-title">
         <h2 id="flow-title" className="section-title">
           What happens to one check
@@ -132,16 +179,16 @@ export function HowPage() {
             <strong>You</strong> type an item, a place and the price you were quoted, in your own currency.
           </li>
           <li>
-            <strong>Fair Price engine</strong> builds the usual range from cited public prices and confirmed payments for that place. If the city
-            has none, it uses the region, then the whole country, and says so. It decides the verdict: fair, too high, suspiciously low, or not
-            sure yet.
+            <strong>Fair Price engine</strong> gathers the prices for that place. If the city has none, it uses the region, then the whole
+            country, then other places in the country at half weight, and says so.
           </li>
           <li>
-            <strong>SERV Reasoning</strong> by OpenServ reads the quote and the range and explains the verdict in plain words, with a haggling
-            tip. If SERV disagrees with the range, its view is shown separately as Ada's note and the verdict still follows the range.
+            <strong>The SERV price-check graph</strong> decides the verdict, says how confident it is (high, medium, low, or none), explains it in
+            plain words and writes a haggling tip. With no prices at all it says there are none yet and asks you to report one.
           </li>
           <li>
-            <strong>You confirm</strong> what you actually paid. Anti-gaming checks hold back duplicates and outliers.
+            <strong>You confirm</strong> what you actually paid. The SERV trust graph checks it, including that the person confirming is not the
+            person who made the check.
           </li>
           <li>
             <strong>Reppo's Eval Router</strong> is the independent judge. Its panel of evaluators scores the confirmed check for accuracy,
@@ -150,10 +197,7 @@ export function HowPage() {
             <Link to="/reppo">Reppo page</Link>.
           </li>
         </ol>
-        <p className="muted small">
-          Where there is no local data at all, Ada says Not sure yet and shows SERV's rough guess, clearly marked as a guess. Your confirmation
-          starts the range for everyone after you.
-        </p>
+        <p className="muted small">Where there are no prices at all, Fair Price shows no number. Your report starts the range for everyone after you.</p>
       </article>
     </>
   );

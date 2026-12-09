@@ -5,7 +5,7 @@ import { GraphRuns } from "../components/GraphRuns";
 import { Mascot } from "../components/Mascot";
 import { DECISION_WORD, EFFECT_WORD, ReppoMark, ROUTE_WORD, RubricBars, ScoreStamp, scoreTone, TrustShift } from "../components/Reppo";
 
-const LABEL_WORD: Record<string, string> = { fair: "Fair price", high: "Too high", low: "Suspiciously low", uncertain: "Not sure yet" };
+const LABEL_WORD: Record<string, string> = { fair: "Fair price", high: "Too high", low: "Suspiciously low", uncertain: "No prices yet" };
 
 function when(iso: string): string {
   return new Date(iso).toLocaleString(undefined, { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });

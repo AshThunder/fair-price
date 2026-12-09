@@ -14,18 +14,20 @@ import {
   unitOptions,
 } from "../shared/geo.js";
 
+import { CONFIDENCE_LABEL, type Confidence } from "../shared/confidence.js";
+
 const VERDICT_WORDS: Record<string, string> = {
   fair: "Fair price",
   high: "Too high",
   low: "Suspiciously low",
-  uncertain: "Not sure yet, be the first to confirm",
+  uncertain: "No prices yet",
 };
 
 const STACK_LINE: Record<string, string> = {
   fair: "Inside the usual range",
   high: "Above the usual range",
   low: "Below the usual range",
-  uncertain: "Not enough local prices for a range",
+  uncertain: "Not enough prices for a range",
 };
 
 export const SITE_URL = (process.env.FAIRPRICE_PUBLIC_URL ?? "https://fairprice-global.vercel.app").replace(/\/$/, "");
@@ -50,7 +52,7 @@ const COMMON_COUNTRIES = ["NG", "US", "GB", "IN", "KE", "BR", "GH", "ZA", "CA"];
 export const BOT_SHORT_DESCRIPTION = "A fair price check for anything, anywhere. Know before you pay.";
 
 export const BOT_DESCRIPTION =
-  "Fair Price checks whether a quoted price is fair, for anything, anywhere, in local currency. The Fair Price engine finds the usual range from cited public prices and confirmed payments. SERV Reasoning by OpenServ explains the verdict. When you confirm what you paid, Reppo's Eval Router scores the check independently, and that score sets how much the confirmation counts.";
+  "Fair Price checks whether a quoted price is fair, for anything, anywhere, in local currency. The Fair Price engine gathers cited public prices and confirmed payments. SERV graphs by OpenServ decide the verdict and its confidence. When you confirm what you paid, Reppo's Eval Router scores the check independently, and that score sets how much the confirmation counts.";
 
 const API = "https://api.telegram.org";
 
@@ -251,15 +253,15 @@ function placeSuggestions(country: string): string[] {
 
 const WELCOME = `Ada here. Fair Price checks whether a quoted price is fair, for anything, anywhere, in local currency.
 
-The Fair Price engine finds the usual range from cited public prices and confirmed payments. SERV Reasoning by OpenServ explains the verdict. When you confirm what you paid, Reppo's Eval Router acts as the independent judge: a panel of evaluators scores the whole check, and that score sets how much your confirmation counts for everyone after you.
+The Fair Price engine gathers cited public prices and confirmed payments, and SERV graphs by OpenServ decide the verdict, say how confident they are, and write the tip. When you confirm what you paid, Reppo's Eval Router acts as the independent judge: a panel of evaluators scores the whole check, and that score sets how much your confirmation counts for everyone after you.
 
 Pick a button to start. Tap Reppo scores to see every live score.`;
 
 const HOW_IT_WORKS = `How Fair Price works
 
-1. Fair Price engine finds the usual range from cited public prices and confirmed payments in your currency. It never mixes currencies.
+1. Fair Price engine gathers cited public prices and confirmed payments in your currency, and widens to the country at half weight if your place has none. It never mixes currencies.
 
-2. SERV Reasoning by OpenServ reads your quote against that range and explains the verdict, with a haggling tip.
+2. SERV graphs by OpenServ decide. A price-check graph (a script step, a decision step and agent steps) gives the verdict, a confidence level (high, medium, low or none), the reasons and a haggling tip. A trust-loop graph (script, agent, script) judges confirmations.
 
 3. When you confirm what you paid, Reppo's Eval Router is the independent judge. A panel of evaluators scores the check from 0 to 100. A score of 85 or more makes your confirmation count 15% more. A rejection or a score under 60 halves it. Tap Reppo scores to see every live score.
 
@@ -624,6 +626,10 @@ async function capturePrice(chatId: number, s: ChatSession, text: string) {
       low: number | null;
       high: number | null;
       guess: { low: number; high: number } | null;
+      confidence?: Confidence;
+      confidenceReason?: string;
+      graphRunId?: string | null;
+      executor?: string | null;
       reasons: string[];
       tip: string;
       note?: string | null;
@@ -644,19 +650,17 @@ async function capturePrice(chatId: number, s: ChatSession, text: string) {
   const range =
     v.low != null && v.high != null
       ? `Usual range ${m(v.low)} to ${m(v.high)}${v.mid != null ? `, middle ${m(v.mid)}` : ""}.`
-      : v.guess
-        ? `No local prices yet. SERV's rough guess: ${m(v.guess.low)} to ${m(v.guess.high)}. That is a guess, not local data.`
-        : "No local prices yet.";
+      : "No prices yet for this item here; be the first to report one. Send what you pay and the next person gets a real range.";
   const stack = [
     STACK_LINE[v.label] ?? "",
-    "Range by Fair Price engine",
-    v.demo ? "Demo text, no SERV call" : v.servAvailable ? "Explained by SERV" : "SERV unavailable",
+    "Prices gathered by Fair Price engine",
     v.reppo?.state === "checked" ? "Scored by Reppo" : "Reppo scores it once you confirm",
   ]
     .filter(Boolean)
     .join(". ");
   const textOut = [
-    `Verdict: ${VERDICT_WORDS[v.label] ?? v.label} for ${v.itemName} in ${where}.`,
+    `Verdict: ${v.label === "uncertain" && v.confidence !== "none" ? "Needs more prices" : (VERDICT_WORDS[v.label] ?? v.label)} for ${v.itemName} in ${where}.`,
+    ...(v.confidence ? [`${CONFIDENCE_LABEL[v.confidence]}${v.confidenceReason ? ": " + v.confidenceReason : ""}.`] : []),
     `Quoted ${m(v.quote)} ${perUnit(v.unit)}.`,
     range,
     "",
@@ -666,9 +670,18 @@ async function capturePrice(chatId: number, s: ChatSession, text: string) {
     ...(v.note ? ["", `Ada's note: ${v.note} The verdict still follows the price range.`] : []),
     "",
     `${stack}.`,
+    servLine(v),
     "If you paid, tap I paid this, or send the amount, for example: paid " + String(v.quote),
   ].join("\n");
   await say(chatId, textOut, verdictKeyboard());
+}
+
+function servLine(v: { executor?: string | null; graphRunId?: string | null; demo?: boolean }): string {
+  const run = v.graphRunId && v.graphRunId !== "run-plain" ? " Run: " + SITE_URL + "/metrics?run=" + encodeURIComponent(v.graphRunId) : "";
+  if (v.executor === "serv") return "Checked by SERV graph." + run;
+  if (v.executor === "fallback") return "SERV graph was unavailable. This answer is from the local fallback, not from SERV." + run;
+  if (v.executor === "local") return (v.demo ? "Demo mode: the local graph answered, no SERV call." : "The local graph answered, SERV was not used.") + run;
+  return "";
 }
 
 async function askPaidAmount(chatId: number, s: ChatSession) {
@@ -707,7 +720,8 @@ async function confirmPaid(chatId: number, s: ChatSession, amount: number) {
     body: JSON.stringify({ verdictId: s.verdictId, kind: "paid", paid: amount, deviceId: `tg-${chatId}`, demo: s.demo }),
   });
   const body = (await response.json()) as {
-    observation?: { status?: string };
+    observation?: { status?: string; reason?: string | null };
+    message?: string | null;
     error?: string;
     reppo?: { state?: string } | null;
   };
@@ -720,7 +734,7 @@ async function confirmPaid(chatId: number, s: ChatSession, amount: number) {
     s.step = "idle";
     await say(
       chatId,
-      "This confirmation was ignored because the same device already sent a similar price today.",
+      body.message ?? "This confirmation was ignored because the same device already sent a similar price today.",
       mainMenuKeyboard(),
     );
     return;

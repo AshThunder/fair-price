@@ -1,4 +1,5 @@
 import { money as fmtMoney } from "../shared/geo";
+import type { Confidence } from "../shared/confidence";
 
 export interface CountryOption {
   code: string;
@@ -141,7 +142,12 @@ export interface PublicVerdict {
   quotes: string[];
   tip: string;
   note: string | null;
-  confidence: "low" | "medium" | "high";
+  confidence: Confidence;
+  confidenceReason: string;
+  comparables: number;
+  /** The graph run that answered, linked from the result card to /metrics. */
+  graphRunId: string | null;
+  executor: "serv" | "local" | "fallback" | null;
   servAvailable: boolean;
   servError: string | null;
   demo: boolean;
@@ -202,6 +208,7 @@ export interface GraphRunView {
   estimatedCostUsd?: number | null;
   costBasis?: "reported" | "estimate" | null;
   designSteps?: { nodeId: string; kind: "script" | "decision" | "agent"; model: string | null }[];
+  confidence?: Confidence | null;
   nodes: GraphRunStep[];
 }
 
@@ -293,11 +300,15 @@ export const api = {
     priceTagPhotoText?: string;
   }) => json<{ verdict: PublicVerdict }>("/api/check", { method: "POST", body: JSON.stringify(input) }),
   verdict: (id: string) => json<{ verdict: PublicVerdict }>(`/api/verdict/${encodeURIComponent(id)}`),
+  graphRun: (id: string) => json<{ run: GraphRunView }>(`/api/graph-run/${encodeURIComponent(id)}`),
   feedback: (input: { verdictId: string; kind: "paid" | "fair" | "not-fair"; paid?: number; deviceId: string; demo: boolean }) =>
     json<{
       ok: boolean;
       observation: { id: string; status: string; reason: string | null } | null;
       reppo: { state: string } | null;
+      /** Plain words when the trust graph did not count the confirmation. */
+      message?: string | null;
+      executor?: string | null;
     }>("/api/feedback", { method: "POST", body: JSON.stringify(input) }),
   board: (country: string, areaId: string | null, demo: boolean) =>
     json<{

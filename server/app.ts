@@ -560,6 +560,13 @@ app.get("/api/metrics", async (c) => {
 
 // Public Reppo feed: every live eval, what it scored, and what it changed.
 // No device hashes, no raw evidence packs, only the item, place and amounts.
+// One graph run by id, for the "Checked by SERV graph" link on a result card.
+app.get("/api/graph-run/:id", async (c) => {
+  const run = await (await getStore()).getGraphRun(c.req.param("id"));
+  if (!run) return c.json({ error: "That graph run was not found." }, 404);
+  return c.json({ run });
+});
+
 app.get("/api/reppo/feed", async (c) => {
   if (hasReppo() && c.req.query("sync") !== "0") await syncEvals({ limit: 4, budgetMs: 4_000 }).catch(() => undefined);
   const store = await getStore();

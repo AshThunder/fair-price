@@ -171,3 +171,49 @@ describe("SERV's confidence is the one shown", () => {
     expect(output.code.range.mid).toBe(120);
   });
 });
+
+describe("the API tells the card who answered, and says why a self-confirmation did not count", () => {
+  it("returns confidence, the run id and executor, then the self-confirmation message when the trust graph rejects", async () => {
+    process.env.SERV_API_KEY = "test-key";
+    process.env.FAIRPRICE_GRAPH_EXECUTOR = "serv";
+    const calls: string[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: unknown, init?: { body?: string }) => {
+        const model = JSON.parse(String(init?.body ?? "{}")).model as string;
+        calls.push(model);
+        if (model === "gr_aa29224be772b677") {
+          return envelope({ accepted: false, reppoScore: null, oldTrust: 0.45, newTrust: 0.45, verdict: undefined });
+        }
+        return envelope({ verdict: "fair", confidence: "medium" });
+      }),
+    );
+    const { default: app } = await import("../server/app.js");
+    const check = await app.request("/api/check", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ country: "KE", areaId: "KE-NAIROBI", itemId: "pms", quote: 227, deviceId: "same-device-1" }),
+    });
+    const body = (await check.json()) as { verdict: { id: string; confidence: string; confidenceReason: string; executor: string; graphRunId: string } };
+    expect(body.verdict.executor).toBe("serv");
+    expect(body.verdict.confidence).toBe("medium");
+    expect(body.verdict.confidenceReason).toMatch(/^Based on \d+ prices?/);
+    expect(body.verdict.graphRunId).toMatch(/^run-/);
+    const run = await app.request("/api/graph-run/" + body.verdict.graphRunId);
+    expect(run.status).toBe(200);
+    expect(((await run.json()) as { run: { executor: string; confidence: string } }).run).toMatchObject({ executor: "serv", confidence: "medium" });
+    expect((await app.request("/api/graph-run/run-nope")).status).toBe(404);
+
+    const fb = await app.request("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdictId: body.verdict.id, kind: "paid", paid: 227, deviceId: "same-device-1" }),
+    });
+    const out = (await fb.json()) as { observation: { status: string; reason: string }; message: string | null; executor: string };
+    expect(out.executor).toBe("serv");
+    expect(out.observation.status).toBe("rejected");
+    expect(out.observation.reason).toBe("self-confirmation");
+    expect(out.message).toMatch(/same device checked the price and confirmed it/);
+    expect(calls).toEqual(["gr_7b823db3542c8bb5", "gr_aa29224be772b677"]);
+  });
+});
