@@ -206,6 +206,8 @@ export interface StoredVerdict {
   confidence: Confidence;
   /** Hash of the device that ran the check. It is the original reporter when someone confirms the price. */
   reporterHash?: string;
+  /** True when the check found no prices, so a confirmation on it is a price report (the "Report a price" path). */
+  priceReport?: boolean;
   /** The graph run that answered this check, so the card can link to it on /metrics. */
   graphRunId?: string;
   /** Who answered: the hosted SERV graph, the local graph, or the local fallback after an outage. */

@@ -21,6 +21,8 @@ export interface TrustInput {
   deviceHash: string;
   /** The device that ran the check, the original reporter of the quote. */
   reporterHash?: string | null;
+  /** True when the confirming device vouches for a price report it submitted itself. Rejected as self_confirmation. */
+  vouchesForOwnReport?: boolean;
   demo: boolean;
   source: Observation["source"];
   observations: Observation[];
@@ -96,6 +98,11 @@ export async function runGate(input: TrustInput): Promise<Gated> {
     areas: input.areas,
     device,
   });
+  // Self-report vouch: the confirming device is vouching for a price report it made itself. Checked after
+  // the unverified and duplicate checks above and before the outlier check, as the SERV trust graph does.
+  if (input.vouchesForOwnReport && gate.reason !== "invalid-price" && gate.reason !== "duplicate-device-window") {
+    gate = { status: "rejected", trust: 0, reason: "self_confirmation" };
+  }
   if (gate.status !== "rejected") {
     const fresh = await store.claimDeviceKey({
       deviceHash: input.deviceHash,

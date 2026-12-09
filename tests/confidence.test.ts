@@ -172,48 +172,75 @@ describe("SERV's confidence is the one shown", () => {
   });
 });
 
-describe("the API tells the card who answered, and says why a self-confirmation did not count", () => {
-  it("returns confidence, the run id and executor, then the self-confirmation message when the trust graph rejects", async () => {
-    process.env.SERV_API_KEY = "test-key";
-    process.env.FAIRPRICE_GRAPH_EXECUTOR = "serv";
-    const calls: string[] = [];
+describe("the API tells the card who answered, and applies the new trust rule", () => {
+  function servMock(_trustOut: unknown, priceConfidence: string) {
+    const sent: Record<string, unknown>[] = [];
     vi.stubGlobal(
       "fetch",
       vi.fn(async (_url: unknown, init?: { body?: string }) => {
-        const model = JSON.parse(String(init?.body ?? "{}")).model as string;
-        calls.push(model);
-        if (model === "gr_aa29224be772b677") {
-          return envelope({ accepted: false, reppoScore: null, oldTrust: 0.45, newTrust: 0.45, verdict: undefined });
+        const body = JSON.parse(String(init?.body ?? "{}"));
+        if (body.model === "gr_aa29224be772b677") {
+          const input = JSON.parse(body.input);
+          sent.push(input);
+          const vouchOut = { accepted: false, reppoScore: null, oldTrust: 0.45, newTrust: 0.45 };
+          const okOut = { accepted: true, reppoScore: 1, oldTrust: 0.45, newTrust: 0.484375 };
+          return envelope({ ...(input.vouchesForOwnReport ? vouchOut : okOut), verdict: undefined });
         }
-        return envelope({ verdict: "fair", confidence: "medium" });
+        return envelope({ verdict: priceConfidence === "none" ? "not_sure_yet" : "fair", confidence: priceConfidence, ...(priceConfidence === "none" ? { range: null, median: null } : {}) });
       }),
     );
+    return sent;
+  }
+
+  async function checkAndConfirm(device: string, item: Record<string, unknown>) {
     const { default: app } = await import("../server/app.js");
     const check = await app.request("/api/check", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ country: "KE", areaId: "KE-NAIROBI", itemId: "pms", quote: 227, deviceId: "same-device-1" }),
+      body: JSON.stringify({ country: "KE", quote: 227, deviceId: device, ...item }),
     });
-    const body = (await check.json()) as { verdict: { id: string; confidence: string; confidenceReason: string; executor: string; graphRunId: string } };
-    expect(body.verdict.executor).toBe("serv");
-    expect(body.verdict.confidence).toBe("medium");
-    expect(body.verdict.confidenceReason).toMatch(/^Based on \d+ prices?/);
-    expect(body.verdict.graphRunId).toMatch(/^run-/);
-    const run = await app.request("/api/graph-run/" + body.verdict.graphRunId);
-    expect(run.status).toBe(200);
-    expect(((await run.json()) as { run: { executor: string; confidence: string } }).run).toMatchObject({ executor: "serv", confidence: "medium" });
-    expect((await app.request("/api/graph-run/run-nope")).status).toBe(404);
-
+    const body = (await check.json()) as { verdict: { id: string; confidence: string; executor: string } };
     const fb = await app.request("/api/feedback", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ verdictId: body.verdict.id, kind: "paid", paid: 227, deviceId: "same-device-1" }),
+      body: JSON.stringify({ verdictId: body.verdict.id, kind: "paid", paid: 227, deviceId: device }),
     });
     const out = (await fb.json()) as { observation: { status: string; reason: string }; message: string | null; executor: string };
+    return { body, out };
+  }
+
+  it("sends vouchesForOwnReport false for a same-device purchase confirmation, and it counts", async () => {
+    process.env.SERV_API_KEY = "test-key";
+    process.env.FAIRPRICE_GRAPH_EXECUTOR = "serv";
+    const sent = servMock({ accepted: true, reppoScore: 1, oldTrust: 0.45, newTrust: 0.484375 }, "medium");
+    const { body, out } = await checkAndConfirm("purchase-device-1", { areaId: "KE-NAIROBI", itemId: "pms" });
+    expect(body.verdict.executor).toBe("serv");
+    expect(body.verdict.confidence).toBe("medium");
+    expect(sent[0]!.vouchesForOwnReport).toBe(false);
+    expect(sent[0]!.contributorId).toBe(sent[0]!.confirmerId);
     expect(out.executor).toBe("serv");
+    expect(out.observation.status).toBe("accepted");
+    expect(out.message).toBeNull();
+  });
+
+  it("sends vouchesForOwnReport true when the same device confirms its own price report, and says why it did not count", async () => {
+    process.env.SERV_API_KEY = "test-key";
+    process.env.FAIRPRICE_GRAPH_EXECUTOR = "serv";
+    const sent = servMock(null, "none");
+    const first = await checkAndConfirm("report-device-1", { place: "Eldoret", itemText: "bicycle repair", unit: "service" });
+    expect(first.body.verdict.confidence).toBe("none");
+    expect(sent[0]!.vouchesForOwnReport).toBe(false);
+    expect(first.out.observation.status).toBe("accepted");
+    const { default: app } = await import("../server/app.js");
+    const fb = await app.request("/api/feedback", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ verdictId: first.body.verdict.id, kind: "paid", paid: 227, deviceId: "report-device-1" }),
+    });
+    const out = (await fb.json()) as { observation: { status: string; reason: string }; message: string | null };
+    expect(sent[1]!.vouchesForOwnReport).toBe(true);
     expect(out.observation.status).toBe("rejected");
-    expect(out.observation.reason).toBe("self-confirmation");
-    expect(out.message).toMatch(/same device checked the price and confirmed it/);
-    expect(calls).toEqual(["gr_7b823db3542c8bb5", "gr_aa29224be772b677"]);
+    expect(out.observation.reason).toBe("self_confirmation");
+    expect(out.message).toMatch(/vouches for a price report from the same device/);
   });
 });

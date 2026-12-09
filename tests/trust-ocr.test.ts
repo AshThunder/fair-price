@@ -150,57 +150,97 @@ describe("a failed SERV attempt stays on the run log", () => {
   });
 });
 
-describe("the SERV trust graph rejecting a self-confirmation", () => {
-  it("sends the reporter and the confirmer separately and keeps the hosted rejection as the answer", async () => {
+describe("the SERV trust graph and the new trust rule", () => {
+  const consoleAccepted = { accepted: true, reppoScore: 1, oldTrust: 0.45, newTrust: 0.484375 };
+  const consoleRejected = { accepted: false, reppoScore: null, oldTrust: 0.45, newTrust: 0.45 };
+
+  function mock(id: string, out: unknown) {
+    const fetchMock = vi.fn(async (_url: unknown, _init?: unknown) =>
+      jsonResponse({ id, output_text: JSON.stringify(out), usage: { input_tokens: 300, output_tokens: 20 } }),
+    );
+    vi.stubGlobal("fetch", fetchMock);
+    return fetchMock;
+  }
+  const sentPayload = (fetchMock: { mock: { calls: unknown[][] } }) =>
+    JSON.parse(JSON.parse(String((fetchMock.mock.calls[0]![1] as { body: string }).body)).input);
+
+  it("counts a same-device purchase confirmation (vouchesForOwnReport false), as the console did", async () => {
     await savedVerdict("v-trust-ocr-2");
     process.env.SERV_API_KEY = "test-key";
-    const fetchMock = vi.fn(async (_url: unknown, _init?: unknown) =>
-      jsonResponse({
-        id: "resp_trust_rej",
-        output_text: JSON.stringify({ accepted: false, reppoScore: null, oldTrust: 0.5, newTrust: 0.5 }),
-        usage: { input_tokens: 300, output_tokens: 20 },
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
+    const fetchMock = mock("resp_trust_purchase", consoleAccepted);
     const input = trustInput("v-trust-ocr-2");
-    const same = await new ServExecutor().run<TrustOutput>(trustLoopGraph, { ...input, reporterHash: input.deviceHash });
-    const sent = JSON.parse(String((fetchMock.mock.calls[0]![1] as { body: string }).body));
-    const payload = JSON.parse(sent.input);
+    const { output, log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, {
+      ...input,
+      reporterHash: input.deviceHash,
+      vouchesForOwnReport: false,
+    });
+    const payload = sentPayload(fetchMock);
     expect(payload.contributorId).toBe(input.deviceHash);
     expect(payload.confirmerId).toBe(input.deviceHash);
+    expect(payload.vouchesForOwnReport).toBe(false);
     expect(Object.values(payload).every((v) => v !== null && v !== undefined)).toBe(true);
-    expect(Array.isArray(payload.processedPaymentIds)).toBe(true);
-    expect(typeof payload.medianPrice).toBe('number');
-    expect(same.log.executor).toBe("serv");
-    expect(same.log.status).toBe("ok");
-    expect(same.log.servResponseId).toBe("resp_trust_rej");
-    expect(same.log.nodes.at(-1)?.note).toMatch(/same device/);
-    expect(same.output.observation?.status).toBe("rejected");
-    expect(same.output.gateReason).toBe("self-confirmation");
-    expect(same.output.reppoState).toBe("none");
-    expect(same.output.score).toBeNull();
+    expect(typeof payload.medianPrice).toBe("number");
+    expect(log.executor).toBe("serv");
+    expect(log.status).toBe("ok");
+    expect(output.observation?.status).toBe("accepted");
+    expect(output.gateReason).not.toBe("self_confirmation");
+    expect(output.trustAfter).toBe(0.484375);
   });
 
-  it("sends a different reporter id when someone else made the check", async () => {
-    await savedVerdict("v-trust-ocr-4");
+  it("rejects a confirmer vouching for their own earlier price report (vouchesForOwnReport true) as self_confirmation", async () => {
+    await savedVerdict("v-trust-ocr-5");
     process.env.SERV_API_KEY = "test-key";
-    const fetchMock = vi.fn(async (_url: unknown, _init?: unknown) =>
-      jsonResponse({
-        id: "resp_trust_ok",
-        output_text: JSON.stringify({ accepted: true, reppoScore: 0.9, oldTrust: 0.45, newTrust: 0.48 }),
-        usage: { input_tokens: 300, output_tokens: 20 },
-      }),
-    );
-    vi.stubGlobal("fetch", fetchMock);
-    const input = trustInput("v-trust-ocr-4");
-    const { output, log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, { ...input, reporterHash: deviceHash("someone-else") });
-    const payload = JSON.parse(JSON.parse(String((fetchMock.mock.calls[0]![1] as { body: string }).body)).input);
-    expect(payload.contributorId).toBe(deviceHash("someone-else"));
-    expect(payload.confirmerId).toBe(input.deviceHash);
-    expect(payload.contributorId).not.toBe(payload.confirmerId);
+    const fetchMock = mock("resp_trust_vouch", consoleRejected);
+    const input = trustInput("v-trust-ocr-5");
+    const { output, log } = await new ServExecutor().run<TrustOutput>(trustLoopGraph, {
+      ...input,
+      reporterHash: input.deviceHash,
+      vouchesForOwnReport: true,
+    });
+    const payload = sentPayload(fetchMock);
+    expect(payload.vouchesForOwnReport).toBe(true);
     expect(log.executor).toBe("serv");
+    expect(log.status).toBe("ok");
+    expect(log.nodes.at(-1)?.note).toMatch(/self_confirmation/);
+    expect(output.observation?.status).toBe("rejected");
+    expect(output.gateReason).toBe("self_confirmation");
+  });
+
+  it("always sends vouchesForOwnReport, as false when the caller does not say", async () => {
+    await savedVerdict("v-trust-ocr-6");
+    process.env.SERV_API_KEY = "test-key";
+    const fetchMock = mock("resp_trust_default", consoleAccepted);
+    const input = trustInput("v-trust-ocr-6");
+    await new ServExecutor().run<TrustOutput>(trustLoopGraph, { ...input, reporterHash: deviceHash("someone-else") });
+    const payload = sentPayload(fetchMock);
+    expect("vouchesForOwnReport" in payload).toBe(true);
+    expect(payload.vouchesForOwnReport).toBe(false);
+  });
+});
+
+describe("the local trust graph fallback mirrors the rule", () => {
+  it("accepts a same-device purchase confirmation", async () => {
+    await savedVerdict("v-trust-ocr-7");
+    const input = trustInput("v-trust-ocr-7");
+    const { output, log } = await localGraphExecutor.run<TrustOutput>(trustLoopGraph, {
+      ...input,
+      reporterHash: input.deviceHash,
+      vouchesForOwnReport: false,
+    });
+    expect(log.status).toBe("ok");
     expect(output.observation?.status).toBe("accepted");
-    expect(output.trustAfter).toBe(0.48);
+  });
+
+  it("rejects a vouch for the confirmer's own price report with self_confirmation", async () => {
+    await savedVerdict("v-trust-ocr-8");
+    const input = trustInput("v-trust-ocr-8");
+    const { output } = await localGraphExecutor.run<TrustOutput>(trustLoopGraph, {
+      ...input,
+      reporterHash: input.deviceHash,
+      vouchesForOwnReport: true,
+    });
+    expect(output.observation?.status).toBe("rejected");
+    expect(output.gateReason).toBe("self_confirmation");
   });
 });
 

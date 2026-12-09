@@ -110,7 +110,7 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
   const device = await store.getDevice(input.deviceHash);
   // The reporter is the device that ran the check. The confirmer is the device pressing I paid this.
   const reporter = input.reporterHash || "unknown-reporter";
-  const selfConfirm = reporter === input.deviceHash;
+  const vouch = input.vouchesForOwnReport === true;
   const payload = trustGraphInput({
     paymentId: input.verdictId,
     contributorId: reporter,
@@ -122,6 +122,9 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     processedPaymentIds: input.observations.filter((o) => o.deviceHash === input.deviceHash).map((o) => o.id).slice(0, 20),
     // The hosted graph rejects a null median. With no range on file, the one price known for this check, the quote, stands in.
     medianPrice: stored?.code.range.mid ?? stored?.quote ?? input.price,
+    // Required by the hosted graph (boolean or null), always sent: true only when this confirmation vouches for a price report
+    // the same device made itself.
+    vouchesForOwnReport: vouch,
   });
   const call = await callGraph(trustGraphId(), payload);
   const parsed = parseTrust(call.output);
@@ -146,13 +149,13 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     observation,
     gateStatus: observation?.status ?? gated.gateStatus,
     evalId: scored.evalId,
-    gateReason: rejected ? (selfConfirm ? "self-confirmation" : "serv-rejected") : gated.gateReason,
+    gateReason: rejected ? (vouch || gated.gateReason === "self_confirmation" ? "self_confirmation" : "serv-rejected") : gated.gateReason,
     reppoState: reppoRan ? scored.reppoState : rejected ? "none" : "checked",
     reppoMessage: reppoRan
       ? scored.reppoMessage
       : rejected
-        ? selfConfirm
-          ? "The SERV trust graph rejected this: the same device reported and confirmed the price."
+        ? vouch
+          ? "The SERV trust graph rejected this: it vouches for a price report from the same device."
           : "The SERV trust graph rejected this confirmation."
         : "SERV trust loop (Reppo did not run)",
     score: reppoRan ? scored.score : parsed.reppoScore,
@@ -163,8 +166,8 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     trustAfter: parsed.newTrust,
   };
   const why = rejected
-    ? selfConfirm
-      ? "SERV trust graph rejected the confirmation: contributorId and confirmerId are the same device."
+    ? vouch
+      ? "SERV trust graph rejected the confirmation: self_confirmation (vouches for a price report from the same device)."
       : "SERV trust graph rejected the confirmation (reppoScore null)."
     : null;
   return { output, log: successLog("trust-loop", call, started, parsed.accepted ? "accepted" : "rejected", why) };
@@ -194,6 +197,7 @@ export const TRUST_GRAPH_KEYS = [
   "confirmerId",
   "processedPaymentIds",
   "medianPrice",
+  "vouchesForOwnReport",
 ] as const;
 
 export interface PriceGraphComparable {
@@ -220,6 +224,7 @@ export interface TrustGraphInput {
   confirmerId: string;
   processedPaymentIds: string[];
   medianPrice: number;
+  vouchesForOwnReport?: boolean;
 }
 
 /** Build the hosted price-check input. Only the six allowed keys are present. */
@@ -247,6 +252,7 @@ export function trustGraphInput(fields: TrustGraphInput): TrustGraphInput {
     confirmerId: fields.confirmerId,
     processedPaymentIds: fields.processedPaymentIds,
     medianPrice: fields.medianPrice,
+    vouchesForOwnReport: fields.vouchesForOwnReport === true,
   };
 }
 

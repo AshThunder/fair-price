@@ -106,6 +106,8 @@ export const trustInputSchema = z.object({
   unit: z.string().min(1),
   itemName: z.string().nullable().optional(),
   deviceHash: z.string().min(1),
+  reporterHash: z.string().nullable().optional(),
+  vouchesForOwnReport: z.boolean().optional(),
   demo: z.boolean(),
   source: z.enum(["typed", "photo-confirmed", "demo-seed", "telegram"]),
   observations: z.array(observationSchema),

@@ -46,7 +46,7 @@ If the hosted graph version sends no `confidence` field, the app derives the tie
 
 **Fallback.** If SERV errors, times out (15 s) or returns something unreadable, the local graph answers from the same evidence and the log and the card say so: "SERV graph was unavailable. This answer is from the local fallback, not from SERV." Demo mode stays on the local graph and says so. Fallback is for outages only.
 
-**Trust loop.** A confirmed payment goes to the SERV trust graph first. `contributorId` is the device that ran the check; `confirmerId` is the device pressing "I paid this". If they are the same device, the graph can reject the confirmation as self-confirmation; the app shows that plainly and writes it on the run log. An accepted confirmation is then sent to Reppo, and the Reppo score arrives later through the sync.
+**Trust loop.** A confirmed payment goes to the SERV trust graph first. `contributorId` is the device that ran the check; `confirmerId` is the device pressing "I paid this". A buyer confirming their own purchase counts even when both ids are the same device, and is scored against the median. The app always sends the required boolean `vouchesForOwnReport`: true only when the confirmation vouches for a price report the same device submitted earlier (the check found no prices, the "Report a price" path, and that device already confirmed it once), false otherwise. The graph then rejects it, and the graph and the local fallback both label that rejection `self_confirmation` (the hosted graph keeps that branch name; it means "vouches for own report"). The app shows that plainly and writes it on the run log. Check order in both: unverified, duplicate, self-confirmation, outlier (more than 3 times the median), pass. An accepted confirmation is then sent to Reppo, and the Reppo score arrives later through the sync.
 
 **Where to see it.** Each result card says "Checked by SERV graph" and links to its run on [`/metrics`](https://fairprice-global.vercel.app/metrics): the response id, tokens, cost, and the graph's steps and models. The Telegram bot says the same.
 
@@ -69,7 +69,7 @@ Each step is a node with a zod input schema and a zod output schema. A local run
 | verdict | price-check | decision | SERV JEV decision model | Four outcomes. The hosted graph decides; local rules answer only if SERV is down |
 | explainer | price-check | agent | GPT-6-Luna | Plain-words explanation and a price-tag reading |
 | tipster | price-check | agent | GPT-5.4 Nano | One haggling sentence and a quality check |
-| anti-gaming | trust-loop | script | none | Duplicate window, outlier and self-confirmation rules stay exact |
+| anti-gaming | trust-loop | script | none | Duplicate window, outlier and own-report vouch rules stay exact |
 | scorer | trust-loop | agent | GPT-5.4 Nano | Scores the confirmation inside the hosted trust graph |
 | trust-update | trust-loop | script | none | Writes the weight the price graph reads on the next range |
 

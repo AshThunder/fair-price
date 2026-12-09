@@ -204,6 +204,7 @@ app.post("/api/check", async (c) => {
     quotes: result.quotes,
     confidence: result.confidence,
     reporterHash: deviceHash(body.deviceId || "anonymous"),
+    priceReport: result.confidence === "none",
     graphRunId: result.runId,
     executor: result.executor,
     createdAt: new Date().toISOString(),
@@ -364,12 +365,23 @@ app.get("/api/verdict/:id", async (c) => {
   return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)) });
 });
 
-/** Shown when the trust graph rejects a confirmation from the device that made the check. */
-export const SELF_CONFIRM_MESSAGE =
-  "The trust graph did not count this: the same device checked the price and confirmed it. Ranges only move when someone else confirms a price.";
+/** Shown when the trust graph rejects a confirmation that vouches for the confirmer's own earlier price report. */
+export const SELF_VOUCH_MESSAGE =
+  "The trust graph did not count this: it vouches for a price report from the same device. A price report counts when someone else confirms it.";
 
 export const SERV_REJECT_MESSAGE =
   "The trust graph did not count this confirmation. It holds back duplicates, incomplete records, and prices far from the usual range.";
+
+/**
+ * True only when this confirmation vouches for a price report the same device submitted earlier: the check found no
+ * prices (the "Report a price" path), the same device ran it, and that device already has an earlier confirmation on
+ * this same check. A first confirmation of a price report, and any purchase check confirmation, is false.
+ */
+async function vouchesForOwnReport(stored: StoredVerdict, hash: string, demo: boolean): Promise<boolean> {
+  if (!stored.priceReport || !stored.reporterHash || stored.reporterHash !== hash) return false;
+  const earlier = (await observationsFor(demo, stored.itemId)).some((o) => o.verdictId === stored.id && o.deviceHash === hash);
+  return earlier;
+}
 
 app.post("/api/feedback", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -415,6 +427,9 @@ app.post("/api/feedback", async (c) => {
       itemName: stored.itemName,
       deviceHash: hash,
       reporterHash: stored.reporterHash ?? null,
+      // A purchase check confirmation counts even from the device that ran the check. Only a confirmation that
+      // vouches for a price report the same device made itself (the "Report a price" path, no prices found) is rejected.
+      vouchesForOwnReport: await vouchesForOwnReport(stored, hash, demo),
       demo,
       source: "typed",
       observations: (await observationsFor(demo, stored.itemId)).filter((o) => (o.currency ?? currency) === currency),
@@ -436,7 +451,7 @@ app.post("/api/feedback", async (c) => {
     reppo,
     graphRunId,
     executor: loopExecutor,
-    message: gateReason === "self-confirmation" ? SELF_CONFIRM_MESSAGE : gateReason === "serv-rejected" ? SERV_REJECT_MESSAGE : null,
+    message: gateReason === "self_confirmation" ? SELF_VOUCH_MESSAGE : gateReason === "serv-rejected" ? SERV_REJECT_MESSAGE : null,
   });
 });
 
