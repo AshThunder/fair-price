@@ -34,10 +34,10 @@ If a price-tag reading is included, mention the amount you read and tell the sho
 If you have a specific, evidence-based reason the band is misleading, still copy the code verdict and put that reason in "note". Otherwise "note" is null.
 Set "negotiation_tip" to an empty string. Another step writes the tip.
 Return a single JSON object with keys: verdict (fair|high|low|uncertain), range_low, range_high, unit, confidence (low|medium|high), reasons (max 3), quotes (max 3), negotiation_tip (empty string), evidence_ids, note (string or null).
-Write amounts in the given currency. Never convert currencies. If there is no local data, verdict must be "uncertain" and you may give a cautious rough range, labelled as a guess in one reason.`;
+Write amounts in the given currency. Never convert currencies. If there is no local data, verdict must be "uncertain", range_low and range_high must be null, and you must not guess a price.`;
 
 const TIPSTER_SYSTEM = `You write one short haggling tip for Fair Price, then check your own sentence.
-The code verdict is final. The tip must agree with it: too high means ask for less, suspiciously low means check quantity and quality, fair means confirm the unit, not sure yet means compare two sellers.
+The code verdict is final. The tip must agree with it: too high means ask for less, suspiciously low means check quantity and quality, fair means confirm the unit, no local prices means compare two sellers.
 Never say "code", "band", "evidence pack", or "sample". Call it "the usual range".
 Return a single JSON object with the same keys as a judgment. Copy verdict, range_low, range_high, unit, confidence, reasons, quotes, evidence_ids and note from the user message. Put your one sentence in negotiation_tip.
 No emojis.`;

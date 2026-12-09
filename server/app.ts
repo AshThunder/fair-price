@@ -1,6 +1,7 @@
 import { Hono, type Context } from "hono";
 import { cors } from "hono/cors";
 import { randomUUID } from "node:crypto";
+import { confidenceReason } from "../shared/confidence.js";
 import { codeVerdict, deviceHash } from "../shared/engine.js";
 import {
   areaFromId,
@@ -176,6 +177,7 @@ app.post("/api/check", async (c) => {
     result = {
       ...plain,
       runId: err instanceof GraphExecutionError && err.log ? err.log.id : "run-plain",
+      executor: "fallback" as const,
       fallback: true,
       servMs: 0,
     };
@@ -201,6 +203,10 @@ app.post("/api/check", async (c) => {
     reasons: result.reasons,
     quotes: result.quotes,
     confidence: result.confidence,
+    reporterHash: deviceHash(body.deviceId || "anonymous"),
+    priceReport: result.confidence === "none",
+    graphRunId: result.runId,
+    executor: result.executor,
     createdAt: new Date().toISOString(),
     demo,
   };
@@ -328,6 +334,12 @@ function publicVerdict(stored: StoredVerdict, rec?: ReppoRecord | null) {
     tip: stored.tip,
     note: stored.note ?? null,
     confidence: stored.confidence,
+    confidenceReason: confidenceReason(stored.confidence, stored.code.range.comparables ?? stored.code.range.sampleSize, {
+      widened: stored.code.range.widened,
+    }),
+    comparables: stored.code.range.comparables ?? stored.code.range.sampleSize,
+    graphRunId: stored.graphRunId ?? null,
+    executor: stored.executor ?? null,
     servAvailable: Boolean(stored.serv),
     servError: stored.servError ?? null,
     demo: stored.demo,
@@ -352,6 +364,24 @@ app.get("/api/verdict/:id", async (c) => {
   }
   return c.json({ verdict: publicVerdict(stored, await reppoRecordFor(stored)) });
 });
+
+/** Shown when the trust graph rejects a confirmation that vouches for the confirmer's own earlier price report. */
+export const SELF_VOUCH_MESSAGE =
+  "The trust graph did not count this: it vouches for a price report from the same device. A price report counts when someone else confirms it.";
+
+export const SERV_REJECT_MESSAGE =
+  "The trust graph did not count this confirmation. It holds back duplicates, incomplete records, and prices far from the usual range.";
+
+/**
+ * True only when this confirmation vouches for a price report the same device submitted earlier: the check found no
+ * prices (the "Report a price" path), the same device ran it, and that device already has an earlier confirmation on
+ * this same check. A first confirmation of a price report, and any purchase check confirmation, is false.
+ */
+async function vouchesForOwnReport(stored: StoredVerdict, hash: string, demo: boolean): Promise<boolean> {
+  if (!stored.priceReport || !stored.reporterHash || stored.reporterHash !== hash) return false;
+  const earlier = (await observationsFor(demo, stored.itemId)).some((o) => o.verdictId === stored.id && o.deviceHash === hash);
+  return earlier;
+}
 
 app.post("/api/feedback", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
@@ -383,6 +413,8 @@ app.post("/api/feedback", async (c) => {
   let observation: Observation | null = null;
   let reppo: { state: string; message?: string } | null = null;
   let graphRunId: string | undefined;
+  let gateReason: string | null = null;
+  let loopExecutor: string | null = null;
   if (paid !== undefined) {
     // Graph 2. A thrown executor still saves the confirmation through the plain gate.
     const loop = await runTrustLoop({
@@ -394,6 +426,10 @@ app.post("/api/feedback", async (c) => {
       unit: stored.unit,
       itemName: stored.itemName,
       deviceHash: hash,
+      reporterHash: stored.reporterHash ?? null,
+      // A purchase check confirmation counts even from the device that ran the check. Only a confirmation that
+      // vouches for a price report the same device made itself (the "Report a price" path, no prices found) is rejected.
+      vouchesForOwnReport: await vouchesForOwnReport(stored, hash, demo),
       demo,
       source: "typed",
       observations: (await observationsFor(demo, stored.itemId)).filter((o) => (o.currency ?? currency) === currency),
@@ -404,14 +440,18 @@ app.post("/api/feedback", async (c) => {
     observation = loop.observation;
     reppo = loop.reppo;
     graphRunId = loop.runId;
+    gateReason = loop.gateReason;
+    loopExecutor = loop.executor;
   }
 
   return c.json({
     ok: true,
     feedbackId: feedback.id,
-    observation: observation ? { id: observation.id, status: observation.status, reason: observation.note ?? null } : null,
+    observation: observation ? { id: observation.id, status: observation.status, reason: gateReason ?? observation.note ?? null } : null,
     reppo,
     graphRunId,
+    executor: loopExecutor,
+    message: gateReason === "self_confirmation" ? SELF_VOUCH_MESSAGE : gateReason === "serv-rejected" ? SERV_REJECT_MESSAGE : null,
   });
 });
 
@@ -538,6 +578,13 @@ app.get("/api/metrics", async (c) => {
 
 // Public Reppo feed: every live eval, what it scored, and what it changed.
 // No device hashes, no raw evidence packs, only the item, place and amounts.
+// One graph run by id, for the "Checked by SERV graph" link on a result card.
+app.get("/api/graph-run/:id", async (c) => {
+  const run = await (await getStore()).getGraphRun(c.req.param("id"));
+  if (!run) return c.json({ error: "That graph run was not found." }, 404);
+  return c.json({ run });
+});
+
 app.get("/api/reppo/feed", async (c) => {
   if (hasReppo() && c.req.query("sync") !== "0") await syncEvals({ limit: 4, budgetMs: 4_000 }).catch(() => undefined);
   const store = await getStore();

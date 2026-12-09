@@ -78,6 +78,8 @@ export interface GraphRunLog {
   costBasis?: "reported" | "estimate" | null;
   /** The hosted graph's step list from our definitions. Not measured per run. */
   designSteps?: GraphDesignStep[];
+  /** Price checks: the confidence tier that answered, so /metrics can show it next to the run. */
+  confidence?: string | null;
   nodes: NodeLog[];
 }
 

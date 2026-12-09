@@ -59,7 +59,7 @@ describe("Telegram handler with synthetic updates", () => {
     const chat = 990001;
     await handleTelegramUpdate(msg(chat, "/start"));
     expect(lastText()).toContain("Fair Price checks");
-    expect(lastText()).toContain("SERV Reasoning");
+    expect(lastText()).toContain("SERV graphs");
     expect(lastText()).toContain("Reppo's Eval Router");
     expect(buttonLabels(lastMarkup())).toEqual([
       MENU.check,
@@ -101,7 +101,7 @@ describe("Telegram handler with synthetic updates", () => {
     await handleTelegramUpdate(msg(chat, "1,400"));
     expect(lastText()).toMatch(/Verdict: Fair price/);
     expect(lastText()).toContain("₦1,400");
-    expect(lastText()).toContain("Range by Fair Price engine");
+    expect(lastText()).toContain("Prices gathered by Fair Price engine");
     expect(lastText()).toMatch(/Reppo scores it once you confirm|Scored by Reppo/);
     expect(callbackDatas(lastMarkup())).toEqual(["fb:paid", "fb:fair", "fb:off", "fb:again", "fb:menu"]);
 
@@ -130,7 +130,7 @@ describe("Telegram handler with synthetic updates", () => {
     expect(lastText()).toContain("£");
   });
 
-  it("checks anything, anywhere: a town with no data gets Not sure yet in its own currency", async () => {
+  it("checks anything, anywhere: a town with no data gets No prices yet in its own currency", async () => {
     const chat = 990003;
     await handleTelegramUpdate(msg(chat, "/demo on"));
     await handleTelegramUpdate(msg(chat, "/country Kenya"));
@@ -142,7 +142,10 @@ describe("Telegram handler with synthetic updates", () => {
     await handleTelegramUpdate(msg(chat, "Eldoret"));
     expect(lastText()).toContain("KES");
     await handleTelegramUpdate(msg(chat, "500"));
-    expect(lastText()).toContain("Not sure yet, be the first to confirm");
+    expect(lastText()).toContain("Verdict: No prices yet for");
+    expect(lastText()).toContain("No prices yet for this item here; be the first to report one");
+    expect(lastText()).not.toMatch(/not sure yet/i);
+    expect(lastText()).toContain("Demo mode: the local graph answered, no SERV call.");
     expect(lastText()).toContain("Eldoret, Kenya");
     expect(lastText()).not.toContain("₦");
   });
@@ -153,8 +156,8 @@ describe("Telegram handler with synthetic updates", () => {
     await handleTelegramUpdate(msg(chat, "/demo on"));
 
     await handleTelegramUpdate(msg(chat, MENU.how));
-    expect(lastText()).toContain("Fair Price engine finds the usual range");
-    expect(lastText()).toContain("SERV Reasoning by OpenServ");
+    expect(lastText()).toContain("Fair Price engine gathers");
+    expect(lastText()).toContain("SERV graphs by OpenServ");
     expect(lastText()).toContain("Reppo's Eval Router");
     expect(lastText()).not.toMatch(/\p{Extended_Pictographic}/u);
     expect((lastMarkup()?.inline_keyboard as Array<Array<{ url: string }>>)[0][0].url).toBe(`${SITE_URL}/how`);

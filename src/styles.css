@@ -255,6 +255,34 @@ select { appearance: none; background-image: url("data:image/svg+xml,%3Csvg xmln
 .ada-note-foot { font-size: 0.875rem; color: var(--muted); }
 .tip-title { font-family: "Baloo 2", sans-serif; font-weight: 700; font-size: 1.05rem; }
 
+/* Confidence badge and the SERV line on a result */
+.confidence {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 2px 8px; margin: 0 0 8px; padding: 4px 10px;
+  border: 2.5px solid var(--ink); border-radius: 999px; background: var(--paper); font-size: 0.875rem; line-height: 1.3; width: fit-content; max-width: 100%;
+}
+.confidence strong { font-family: "Baloo 2", sans-serif; font-weight: 700; }
+.confidence span { color: var(--text-2); font-weight: 600; }
+.conf-high { background: var(--leaf-soft); }
+.conf-medium { background: var(--lagoon-soft); }
+.conf-low { background: var(--clay-soft); }
+.conf-none { background: var(--paper); border-style: dashed; }
+.serv-line {
+  margin-top: 8px; display: flex; flex-wrap: wrap; gap: 2px 10px; align-items: baseline; font-size: 0.875rem; padding: 8px 12px;
+  border: 2.5px solid var(--ink); border-radius: var(--r-sm); background: #fff;
+}
+.serv-line strong { font-family: "Baloo 2", sans-serif; font-weight: 700; }
+.serv-line span { color: var(--text-2); }
+.serv-line-link { font-weight: 700; }
+.serv-line-ok { border-color: var(--leaf); box-shadow: 2px 2px 0 var(--leaf); }
+.serv-line-fallback { border-style: dashed; background: var(--clay-soft); }
+.linked-run { scroll-margin-top: 16px; }
+.conf-tiers { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 12px; }
+.conf-tiers .confidence { margin-bottom: 4px; }
+.how-graphs { display: grid; gap: 12px; margin: 8px 0; }
+.how-graphs table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
+.how-graphs th, .how-graphs td { text-align: left; padding: 6px 8px; border-bottom: 2px solid var(--ink); vertical-align: top; }
+.how-graphs caption { text-align: left; font-family: "Baloo 2", sans-serif; font-weight: 700; font-size: 1.1rem; padding-bottom: 4px; }
+
 /* Reppo: the independent judge. Flat fills, thick ink outlines, sticker scores. */
 .reppo-kicker { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-weight: 800; font-family: "Baloo 2", Nunito, sans-serif; font-size: 1.15rem; color: var(--ink); }
 .reppo-kicker svg { color: var(--leaf); }

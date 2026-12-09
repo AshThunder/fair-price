@@ -1,4 +1,5 @@
-import { codeVerdict } from "../../shared/engine.js";
+import { confidenceFrom, readConfidence, type Confidence } from "../../shared/confidence.js";
+import { codeVerdict, type Comparable } from "../../shared/engine.js";
 import { localeFor, money } from "../../shared/geo.js";
 import type { ServJudgment } from "../../shared/types.js";
 import { servKey } from "../env.js";
@@ -10,11 +11,13 @@ import type { PriceOutput } from "./price-check.js";
 import type { PriceInput } from "./price-types.js";
 import { localGraphExecutor } from "./runner.js";
 import { designFor } from "./design.js";
-import { SERV_MIN_COMPARABLES, servComparables } from "./serv-evidence.js";
+import { servComparables } from "./serv-evidence.js";
 import { runGate, runScore, type TrustInput, type TrustOutput } from "./trust-loop.js";
 import {
   estimateServGraphCostUsd,
   type DecisionOutcome,
+  GraphExecutionError,
+  GraphInputError,
   type GraphDefinition,
   type GraphExecutor,
   type GraphRunLog,
@@ -47,6 +50,8 @@ export function graphTimeoutMs(): number {
 
 interface ServPriceBody {
   verdict: DecisionOutcome;
+  /** Optional: older graph versions do not send it. */
+  confidence?: Confidence;
   range: { low: number; high: number } | null;
   median: number | null;
   explanation: string;
@@ -56,7 +61,8 @@ interface ServPriceBody {
 
 interface ServTrustBody {
   accepted: boolean;
-  reppoScore: number;
+  /** Null when the graph rejected the payment before scoring it. */
+  reppoScore: number | null;
   oldTrust: number;
   newTrust: number;
 }
@@ -94,7 +100,7 @@ async function runPrice(input: PriceInput, started: number): Promise<GraphRunRes
   const payload = priceGraphInput(input);
   const call = await callGraph(priceGraphId(), payload);
   const parsed = parsePrice(call.output);
-  const output = toPriceOutput(input, parsed, payload.comparables.length);
+  const output = toPriceOutput(input, parsed, payload.comparables);
   return { output, log: successLog("price-check", call, started, parsed.verdict) };
 }
 
@@ -102,21 +108,29 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
   const store = await getStore();
   const stored = await store.getVerdict(input.verdictId);
   const device = await store.getDevice(input.deviceHash);
+  // The reporter is the device that ran the check. The confirmer is the device pressing I paid this.
+  const reporter = input.reporterHash || "unknown-reporter";
+  const vouch = input.vouchesForOwnReport === true;
   const payload = trustGraphInput({
     paymentId: input.verdictId,
-    contributorId: input.deviceHash,
+    contributorId: reporter,
     reportedPrice: stored?.quote ?? input.price,
     confirmedPaidPrice: input.price,
     currency: input.currency,
     currentTrust: device.trust,
     confirmerId: input.deviceHash,
     processedPaymentIds: input.observations.filter((o) => o.deviceHash === input.deviceHash).map((o) => o.id).slice(0, 20),
-    medianPrice: stored?.code.range.mid ?? null,
+    // The hosted graph rejects a null median. With no range on file, the one price known for this check, the quote, stands in.
+    medianPrice: stored?.code.range.mid ?? stored?.quote ?? input.price,
+    // Required by the hosted graph (boolean or null), always sent: true only when this confirmation vouches for a price report
+    // the same device made itself.
+    vouchesForOwnReport: vouch,
   });
   const call = await callGraph(trustGraphId(), payload);
   const parsed = parseTrust(call.output);
   const gated = await runGate(input);
   let observation = gated.observation;
+  const rejected = !parsed.accepted;
   if (observation && gated.gateStatus === "accepted") {
     const status = parsed.accepted ? "accepted" : "rejected";
     const trust = parsed.accepted ? parsed.newTrust : parsed.oldTrust;
@@ -135,8 +149,15 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     observation,
     gateStatus: observation?.status ?? gated.gateStatus,
     evalId: scored.evalId,
-    reppoState: reppoRan ? scored.reppoState : "checked",
-    reppoMessage: reppoRan ? scored.reppoMessage : "SERV trust loop (Reppo did not run)",
+    gateReason: rejected ? (vouch || gated.gateReason === "self_confirmation" ? "self_confirmation" : "serv-rejected") : gated.gateReason,
+    reppoState: reppoRan ? scored.reppoState : rejected ? "none" : "checked",
+    reppoMessage: reppoRan
+      ? scored.reppoMessage
+      : rejected
+        ? vouch
+          ? "The SERV trust graph rejected this: it vouches for a price report from the same device."
+          : "The SERV trust graph rejected this confirmation."
+        : "SERV trust loop (Reppo did not run)",
     score: reppoRan ? scored.score : parsed.reppoScore,
     decision: reppoRan ? scored.decision : parsed.accepted ? "accept" : "reject",
     route: reppoRan ? scored.route : parsed.accepted ? "ship" : "block",
@@ -144,7 +165,12 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     trustBefore: parsed.oldTrust,
     trustAfter: parsed.newTrust,
   };
-  return { output, log: successLog("trust-loop", call, started, parsed.accepted ? "accepted" : "rejected") };
+  const why = rejected
+    ? vouch
+      ? "SERV trust graph rejected the confirmation: self_confirmation (vouches for a price report from the same device)."
+      : "SERV trust graph rejected the confirmation (reppoScore null)."
+    : null;
+  return { output, log: successLog("trust-loop", call, started, parsed.accepted ? "accepted" : "rejected", why) };
 }
 
 /** Exact key set for graph gr_7b823db3542c8bb5. No other properties. */
@@ -171,6 +197,7 @@ export const TRUST_GRAPH_KEYS = [
   "confirmerId",
   "processedPaymentIds",
   "medianPrice",
+  "vouchesForOwnReport",
 ] as const;
 
 export interface PriceGraphComparable {
@@ -196,7 +223,8 @@ export interface TrustGraphInput {
   currentTrust: number;
   confirmerId: string;
   processedPaymentIds: string[];
-  medianPrice: number | null;
+  medianPrice: number;
+  vouchesForOwnReport?: boolean;
 }
 
 /** Build the hosted price-check input. Only the six allowed keys are present. */
@@ -224,18 +252,22 @@ export function trustGraphInput(fields: TrustGraphInput): TrustGraphInput {
     confirmerId: fields.confirmerId,
     processedPaymentIds: fields.processedPaymentIds,
     medianPrice: fields.medianPrice,
+    vouchesForOwnReport: fields.vouchesForOwnReport === true,
   };
 }
 
-function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparableCount: number): PriceOutput {
+function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparables: Comparable[]): PriceOutput {
+  // SERV's confidence when the graph sends one; otherwise the same tier rule applied to what we sent it.
+  const confidence: Confidence =
+    parsed.confidence ?? confidenceFrom(comparables.length, comparables.reduce((s, c) => s + c.trustWeight, 0));
   const base = codeVerdict(input.item, input.area, input.quote, input.refs, input.observations, input.areas, new Date(input.asOf), {
     includeDemo: input.demo,
   });
   const label = labelFromOutcome(parsed.verdict);
   const range = { ...base.range };
+  range.confidence = confidence;
   if (parsed.verdict === "not_sure_yet") {
-    // SERV's verdict stands. The local evidence (prices, sample size, band) stays so the shopper
-    // sees what was found; the card labels a band under "not sure yet" as thin evidence.
+    // SERV's verdict stands. The prices we sent it stay on the card so the shopper sees what was found.
     range.thin = true;
   } else if (parsed.range && parsed.median != null) {
     range.mid = parsed.median;
@@ -244,10 +276,6 @@ function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparableCount
   }
   const code = { ...base, label, range };
   let explanation = parsed.explanation.trim() || "The usual range comes from prices people have confirmed nearby.";
-  if (parsed.verdict === "not_sure_yet" && comparableCount < SERV_MIN_COMPARABLES) {
-    const noun = comparableCount === 1 ? "price" : "prices";
-    explanation += " The check had " + comparableCount + " comparable " + noun + " and needs " + SERV_MIN_COMPARABLES + " to call it.";
-  }
   const tip = parsed.tip.trim();
   const fmt = (n: number) => money(n, input.area.currency, localeFor(input.area.country));
   const quotes = code.range.points.slice(0, 3).map((p) => `${p.label}: ${fmt(p.price)}`);
@@ -256,7 +284,7 @@ function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparableCount
     range_low: range.low,
     range_high: range.high,
     unit: input.unit,
-    confidence: parsed.qualityOk ? "high" : "medium",
+    confidence: confidence === "none" ? "low" : confidence,
     reasons: [explanation],
     quotes,
     negotiation_tip: tip,
@@ -276,14 +304,15 @@ function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparableCount
     note: null,
     reasons: [explanation],
     quotes,
-    confidence: parsed.qualityOk ? "high" : "medium",
+    confidence,
     guess: null,
     tipQuality: parsed.qualityOk ? "pass" : "replaced",
   };
 }
 
-function successLog(graphId: string, call: ServCall, started: number, outcome: string | null): GraphRunLog {
+function successLog(graphId: string, call: ServCall, started: number, outcome: string | null, note: string | null = null): GraphRunLog {
   const nodes = call.nodes.length > 0 ? call.nodes : [summaryNode(graphId, call, outcome)];
+  if (note && nodes.length > 0 && !nodes[nodes.length - 1].note) nodes[nodes.length - 1].note = note;
   if (call.nodes.length > 0 && outcome) {
     const decision = nodes.find((n) => n.kind === "decision");
     if (decision && !decision.outcome) decision.outcome = outcome;
@@ -427,6 +456,7 @@ function parsePrice(value: unknown): ServPriceBody {
   }
   return {
     verdict: row.verdict as DecisionOutcome,
+    confidence: readConfidence(row.confidence),
     range: band,
     median: typeof row.median === "number" ? row.median : null,
     explanation: typeof row.explanation === "string" ? row.explanation : "",
@@ -438,9 +468,12 @@ function parsePrice(value: unknown): ServPriceBody {
 function parseTrust(value: unknown): ServTrustBody {
   if (!value || typeof value !== "object") throw new Error("SERV returned malformed output.");
   const row = value as Record<string, unknown>;
-  if (typeof row.accepted !== "boolean" || typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output.");
+  const excerpt = JSON.stringify(row).slice(0, 300);
+  if (typeof row.accepted !== "boolean") throw new Error("SERV returned malformed output: " + excerpt);
+  // A payment the graph rejects comes back with reppoScore null. That is an answer, not a failure.
+  if (row.reppoScore != null && typeof row.reppoScore !== "number") throw new Error("SERV returned malformed output: " + excerpt);
   if (typeof row.oldTrust !== "number" || typeof row.newTrust !== "number") throw new Error("SERV returned malformed output.");
-  return { accepted: row.accepted, reppoScore: row.reppoScore, oldTrust: row.oldTrust, newTrust: row.newTrust };
+  return { accepted: row.accepted, reppoScore: typeof row.reppoScore === "number" ? row.reppoScore : null, oldTrust: row.oldTrust, newTrust: row.newTrust };
 }
 
 function usageField(body: Record<string, unknown>, key: string): unknown {
@@ -510,8 +543,49 @@ function stepStatus(value: unknown): NodeStatus {
 async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown, started: number): Promise<GraphRunResult<T>> {
   const message = err instanceof Error && err.message ? err.message.slice(0, 1500) : "SERV was unavailable.";
   setPlainAgents(true);
+  const servNode = (): NodeLog => ({
+    nodeId: "serv",
+    kind: "agent",
+    model: graph.id === "trust-loop" ? trustGraphId() : priceGraphId(),
+    durationMs: Math.max(0, Date.now() - started),
+    promptTokens: null,
+    completionTokens: null,
+    estimatedCostUsd: null,
+    status: "error",
+    error: message,
+    note: "SERV attempt failed first.",
+    outcome: null,
+  });
   try {
-    const local = await localGraphExecutor.run<T>(graph, input);
+    let local: GraphRunResult<T>;
+    try {
+      local = await localGraphExecutor.run<T>(graph, input);
+    } catch (localErr) {
+      if (localErr instanceof GraphInputError) throw localErr;
+      // Keep the SERV failure on the same run id the local executor stored, so the log shows both.
+      const base = localErr instanceof GraphExecutionError ? localErr.log : undefined;
+      const localMessage = localErr instanceof Error ? localErr.message.slice(0, 600) : "Local graph failed.";
+      const merged: GraphRunLog = {
+        ...(base ?? {
+          id: newRunId(),
+          graphId: graph.id,
+          servResponseId: null,
+          startedAt: new Date(started).toISOString(),
+          promptTokens: null,
+          completionTokens: null,
+          estimatedCostUsd: null,
+          nodes: [],
+        }),
+        executor: "fallback",
+        status: "error",
+        fallback: true,
+        error: ("SERV: " + message + " | local: " + localMessage).slice(0, 1500),
+        durationMs: Date.now() - started,
+        nodes: [servNode(), ...(base?.nodes ?? [])],
+      };
+      await persistRun(merged);
+      throw new GraphExecutionError(localMessage, merged);
+    }
     const log: GraphRunLog = {
       ...local.log,
       executor: "fallback",
@@ -519,22 +593,7 @@ async function fallback<T>(graph: GraphDefinition, input: unknown, err: unknown,
       fallback: true,
       error: message,
       durationMs: Date.now() - started,
-      nodes: [
-        {
-          nodeId: "serv",
-          kind: "agent",
-          model: graph.id === "trust-loop" ? trustGraphId() : priceGraphId(),
-          durationMs: Math.max(0, Date.now() - started - local.log.durationMs),
-          promptTokens: null,
-          completionTokens: null,
-          estimatedCostUsd: null,
-          status: "error",
-          error: message,
-          note: "Local graph answered instead.",
-          outcome: null,
-        },
-        ...local.log.nodes,
-      ],
+      nodes: [{ ...servNode(), durationMs: Math.max(0, Date.now() - started - local.log.durationMs), note: "Local graph answered instead." }, ...local.log.nodes],
     };
     await persistRun(log);
     return { output: local.output, log };

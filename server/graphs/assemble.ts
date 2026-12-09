@@ -1,3 +1,4 @@
+import type { Confidence } from "../../shared/confidence.js";
 import type { Area, CodeVerdict, Item, ServJudgment, VerdictLabel } from "../../shared/types.js";
 import { defaultTip, reconcileVerdict } from "../../shared/engine.js";
 import { countryName, localeFor, money } from "../../shared/geo.js";
@@ -47,7 +48,7 @@ export interface Assembled {
   note: string | null;
   reasons: string[];
   quotes: string[];
-  confidence: "low" | "medium" | "high";
+  confidence: Confidence;
   guess: { low: number; high: number } | null;
 }
 
@@ -70,10 +71,8 @@ export function assembleVerdict(args: {
   const quotes = servText?.quotes?.length
     ? servText.quotes
     : code.range.points.slice(0, 3).map((p) => `${p.label}: ${money(p.price, area.currency, localeFor(area.country))}`);
-  const guess =
-    code.range.mid == null && servText && typeof serv?.range_low === "number" && typeof serv?.range_high === "number" && serv.range_low > 0 && serv.range_high >= serv.range_low
-      ? { low: serv.range_low, high: serv.range_high }
-      : null;
+  // No app-side estimate: with no prices the answer is "no prices yet", never a guessed range.
+  const guess = null;
   return {
     final,
     outcome: outcomeFromLabel(final),
@@ -81,7 +80,7 @@ export function assembleVerdict(args: {
     note: rec.note,
     reasons,
     quotes,
-    confidence: servText?.confidence ?? (code.label === "uncertain" ? "low" : "medium"),
+    confidence: code.range.confidence ?? (code.range.mid == null ? "none" : "low"),
     guess,
   };
 }

@@ -128,7 +128,7 @@ export function Board({
           {data.rows.length === 0 ? (
             <div className="card state-card">
               <Mascot mood="uncertain" size={96} />
-              <p className="state-title">Not sure yet, be the first to confirm</p>
+              <p className="state-title">No prices yet, be the first to report one</p>
               <p className="muted">
                 There are no prices for this place yet. Check a price and confirm what you paid, and it shows up here for the next person.
               </p>

@@ -265,6 +265,7 @@ describe("ServExecutor", () => {
       confirmerId: "dev-1",
       processedPaymentIds: ["obs-1"],
       medianPrice: 1905.43,
+      vouchesForOwnReport: false,
     });
   });
 

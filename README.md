@@ -1,96 +1,91 @@
 # Fair Price
 
-A fair price check for anything, anywhere. Pick your country, type what you are buying, where, and the price you were quoted (or snap the price tag). Fair Price returns the usual range in your own currency, a verdict (fair, too high, suspiciously low, or not sure yet), short reasons, and a haggling tip. Confirmed payments feed back into the price book, so later checks nearby get measurably better.
+A fair price check for anything, anywhere. Pick your country, type what you are buying, where, and the price you were quoted (or snap the price tag). Fair Price returns a verdict (fair, too high, suspiciously low, or no prices yet), a confidence level (high, medium, low or none), the usual range in your own currency, short reasons, and a haggling tip. Confirmed payments feed back into the price book, so later checks nearby get measurably better.
 
 Live at https://fairprice-global.vercel.app and on Telegram as [@FairpriceSERV_bot](https://t.me/FairpriceSERV_bot).
 
 Built for SERV Hackathon 02, Reppo track.
 
+## SERV Graph Sharding: the architecture
+
+**SERV is the core.** Every verdict, confidence level, explanation and haggling tip comes from a hosted OpenServ SERV graph. The product is two graphs, each sharded into small nodes. Each node does the one job it is cheapest and most reliable at: plain code (script) for what must be exact, a decision node for the branch, and a small model (agent) for words. The app's own code gathers evidence, calls the graphs, and shows what they answered. It does not compute a verdict when SERV answered.
+
+| Graph | Hosted id | Nodes | What it returns |
+| --- | --- | --- | --- |
+| Price check | `gr_7b823db3542c8bb5` | validate (script) → range (script) → verdict (decision, SERV JEV decision model) → explainer (agent, GPT-6-Luna) → tipster (agent, GPT-5.4 Nano) | verdict (fair, too_high, suspiciously_low, not_sure_yet), confidence (high, medium, low, none), range, median, explanation, tip |
+| Trust loop | `gr_aa29224be772b677` | anti-gaming (script) → scorer (agent, GPT-5.4 Nano) → trust-update (script) | accepted or rejected, score, trust before and after |
+
+```mermaid
+flowchart LR
+  Q[Quote: item, place, price] --> EV[Evidence gatherer<br/>our code: prices, widened to the country at half weight]
+  EV -->|comparables, quote, currency, optional tag text| G1
+  subgraph G1[SERV graph 1: price-check]
+    V[validate<br/>script] --> R[range<br/>script] --> D{verdict<br/>decision} --> E[explainer<br/>agent] --> T[tipster<br/>agent]
+  end
+  G1 --> Card[Result card: verdict, confidence, tip, link to the SERV run]
+  Card -->|someone else confirms what they paid| G2
+  subgraph G2[SERV graph 2: trust-loop]
+    A[anti-gaming<br/>script] --> S[scorer<br/>agent] --> U[trust-update<br/>script]
+  end
+  G2 --> RP[Reppo Eval Router: independent score]
+  RP -->|trust up or down| EV
+```
+
+**Confidence.** One rule, used by the hosted graph and mirrored by the local fallback:
+
+| Confidence | When | Range |
+| --- | --- | --- |
+| high | 3 or more comparables whose trust weights add up to 1.5 or more | the engine's weighted-median band (at least 15%) |
+| medium | 2 comparables, or 3 or more that carry less weight | at least 12% either side of the middle |
+| low | 1 comparable | at least 20% either side of the middle |
+| none | no comparables | no verdict: the card says "No prices yet for this item here; be the first to report one" |
+
+If the hosted graph version sends no `confidence` field, the app derives the tier from the comparables it sent, with the same rule. Nothing is guessed: with no prices there is no number on the card.
+
+**Evidence widening happens before SERV, in what we send.** The comparables are every price the engine used for that item and place (official prices decay with age from 1.0; confirmed payments carry their trust, 0.1 to 1.2), then the same item's official prices and accepted confirmations from wider areas of the same country and currency at half weight. When the place and its parents have nothing, the whole country's prices are sent at half weight. The graph decides what to make of them.
+
+**Fallback.** If SERV errors, times out (15 s) or returns something unreadable, the local graph answers from the same evidence and the log and the card say so: "SERV graph was unavailable. This answer is from the local fallback, not from SERV." Demo mode stays on the local graph and says so. Fallback is for outages only.
+
+**Trust loop.** A confirmed payment goes to the SERV trust graph first. `contributorId` is the device that ran the check; `confirmerId` is the device pressing "I paid this". A buyer confirming their own purchase counts even when both ids are the same device, and is scored against the median. The app always sends the required boolean `vouchesForOwnReport`: true only when the confirmation vouches for a price report the same device submitted earlier (the check found no prices, the "Report a price" path, and that device already confirmed it once), false otherwise. The graph then rejects it, and the graph and the local fallback both label that rejection `self_confirmation` (the hosted graph keeps that branch name; it means "vouches for own report"). The app shows that plainly and writes it on the run log. Check order in both: unverified, duplicate, self-confirmation, outlier (more than 3 times the median), pass. An accepted confirmation is then sent to Reppo, and the Reppo score arrives later through the sync.
+
+**Where to see it.** Each result card says "Checked by SERV graph" and links to its run on [`/metrics`](https://fairprice-global.vercel.app/metrics): the response id, tokens, cost, and the graph's steps and models. The Telegram bot says the same.
+
 ## How it works
 
 Three parts, each with one job:
 
-1. **Fair Price engine (our code)** computes the usual range from cited public prices for the country, region or city, plus payments people nearby confirmed. It decides the verdict. It never mixes currencies.
-2. **SERV Reasoning (OpenServ)** reads the quote against that range and the local data, explains the verdict in plain words, and writes the haggling tip. With no local data it gives a rough guess, shown as "Not sure yet, be the first to confirm".
+1. **Fair Price engine (our code)** gathers the prices: cited public prices for the country, region or city, plus payments people nearby confirmed, widened to the country at half weight when the place has none. It never mixes currencies.
+2. **SERV graphs (OpenServ)** decide the verdict, the confidence, the explanation and the haggling tip, and judge whether a confirmation counts.
 3. **Reppo Eval Router** independently scores each confirmed check. The score feeds back into trust: a high score raises how much that confirmation counts, a low score or a rejection cuts it. Every live score, what it changed, and the trust rule are public on [`/reppo`](https://fairprice-global.vercel.app/reppo); accuracy is on `/metrics`.
-
-```mermaid
-flowchart LR
-  U[Quote: item, place, price in local currency] --> E[Fair Price engine: usual range and verdict]
-  E --> S[SERV Reasoning: explanation and haggling tip]
-  S --> V[Verdict card]
-  V -->|you confirm what you paid| C[Confirmation, anti-gaming gate]
-  C --> R[Reppo Eval Router: independent score]
-  R -->|trust up or down| T[Confirmation trust]
-  T --> E
-  R --> M[/metrics/]
-```
-
-Plain-text version:
-
-```
- quote (item, place, price, currency)
-        |
-        v
- [Fair Price engine] -- range + verdict --> [SERV Reasoning] -- why + tip --> verdict card
-        ^                                                                       |
-        |                                                          you confirm what you paid
-        |                                                                       v
- [trust per confirmation] <-- score 85+ boosts, <60 or reject cuts -- [Reppo Eval Router]
-                                                                                |
-                                                                            /metrics
-```
 
 ## Reasoning graphs
 
-The check and the payment loop are two graphs. Each step is a node with a zod input schema and a zod output schema. A local runner (`LocalGraphExecutor`) runs them in order, checks every edge, and writes an execution log. When `OPENSERV_API_KEY` or `SERV_API_KEY` is set, live checks use `ServExecutor`, which calls the hosted graphs on `POST /v1/responses`. Demo mode stays on the local runner. If SERV errors or times out, the local graph answers and the log is marked fallback.
-
-```mermaid
-flowchart TD
-  subgraph G1[Graph 1 price-check]
-    V[validate quote and currency<br/>script] --> R[weighted-median range<br/>script]
-    R --> D{assign_verdict<br/>SERV JEV decision}
-    D -->|fair| E[explainer<br/>GPT-6-Luna]
-    D -->|too_high| E
-    D -->|suspiciously_low| E
-    D -->|not_sure_yet| E
-    E --> T[tipster and quality<br/>GPT-5.4 Nano]
-  end
-  subgraph G2[Graph 2 trust-loop]
-    P[confirmed payment] --> G[anti-gaming gate<br/>script]
-    G --> S[scorer<br/>GPT-5.4 Nano]
-    S --> U[trust update<br/>script]
-  end
-  T --> Card[Verdict card]
-  Card --> P
-  U -->|confirmation weight| R
-```
+Each step is a node with a zod input schema and a zod output schema. A local runner (`LocalGraphExecutor`) can run the same graphs in order, check every edge, and write an execution log. When `OPENSERV_API_KEY` or `SERV_API_KEY` is set, live checks use `ServExecutor`, which calls the hosted graphs on `POST /v1/responses`. Demo mode stays on the local runner. If SERV errors or times out, the local graph answers and the log is marked fallback.
 
 | Node | Graph | Kind | Model | Why that size |
 | --- | --- | --- | --- | --- |
-| validate | price-check | script | — | A quote and a currency are a gate, not a judgment |
-| range | price-check | script | — | The weighted median is already deterministic engine code |
-| assign_verdict | price-check | decision | SERV JEV decision model | Four outcomes. The hosted graph decides; local rules answer only if SERV is down |
+| validate | price-check | script | none | A quote and a currency are a gate, not a judgment |
+| range | price-check | script | none | The weighted median is deterministic code |
+| verdict | price-check | decision | SERV JEV decision model | Four outcomes. The hosted graph decides; local rules answer only if SERV is down |
 | explainer | price-check | agent | GPT-6-Luna | Plain-words explanation and a price-tag reading |
 | tipster | price-check | agent | GPT-5.4 Nano | One haggling sentence and a quality check |
-| anti-gaming | trust-loop | script | — | Duplicate window and outlier rules stay in code |
+| anti-gaming | trust-loop | script | none | Duplicate window, outlier and own-report vouch rules stay exact |
 | scorer | trust-loop | agent | GPT-5.4 Nano | Scores the confirmation inside the hosted trust graph |
-| trust-update | trust-loop | script | — | Writes the weight graph 1 reads on the next range |
+| trust-update | trust-loop | script | none | Writes the weight the price graph reads on the next range |
 
-**What the hosted price-check graph sees.** Comparables are every price the engine used for that item and place, with the engine's own weights (official prices decay with age from 1.0; confirmed payments carry their trust, 0.1 to 1.2), plus official prices and accepted confirmations from wider areas in the same country at half weight. The graph needs 3 or more comparables to call a verdict; below that it answers "not sure yet", and the card then keeps the prices found and says how many there were. The browser-read price-tag text is sent as priceTagPhotoText (optional field on POST /api/check, 500 characters). SERV returns one token total per run, so /metrics shows the graph's design (steps and models) beside the real response id, tokens and cost. Cost is SERV's own figure when it sends one, otherwise an estimate: tokens times GPT-5.4 Nano's rate ($0.20 in, $1.25 out per million), which is an upper bound because GPT-6-Luna costs less ($0.13, $0.65). A confirmed payment still goes to Reppo after the hosted trust graph accepts it; the Reppo score and trust change arrive through the existing sync.
+SERV returns one token total per run, so `/metrics` shows the graph's design (steps and models) beside the real response id, tokens and cost. Cost is SERV's own figure when it sends one, otherwise an estimate: tokens times GPT-5.4 Nano's rate ($0.20 in, $1.25 out per million), which is an upper bound because GPT-6-Luna costs less ($0.13, $0.65). The browser-read price-tag text is sent as `priceTagPhotoText` (optional field on POST /api/check, 500 characters).
 
-Hosted graph ids default to `gr_7b823db3542c8bb5` (price check) and `gr_aa29224be772b677` (trust loop). Override them with `SERV_GRAPH_PRICE_CHECK` and `SERV_GRAPH_TRUST_LOOP`. `ServExecutor` posts the input JSON to `https://inference-api.openserv.ai/v1/responses` with `stream: false`. Demo mode does not call SERV. A SERV error or a timeout (15 seconds) runs the local graph, marks the log `fallback`, and still returns a verdict. Recent logs, with executor, response id, per-step duration and cost, are on `/metrics` and `/reppo`.
+Hosted graph ids default to the ids above. Override them with `SERV_GRAPH_PRICE_CHECK` and `SERV_GRAPH_TRUST_LOOP`. `ServExecutor` posts the input JSON to `https://inference-api.openserv.ai/v1/responses` with `stream: false`. Recent logs, with executor, response id, per-step duration and cost, are on `/metrics` and `/reppo`; `/metrics?run=<id>` opens one run.
 
-`FAIRPRICE_GRAPH_EXECUTOR=local` forces the in-process runner even when a key is set. Unit tests do that. The local explainer and tipster, used only on that fallback path's plain-text branch, still know `FAIRPRICE_EXPLAINER_MODEL` and `FAIRPRICE_TIPSTER_MODEL`.
+`FAIRPRICE_GRAPH_EXECUTOR=local` forces the in-process runner even when a key is set. Unit tests do that.
 
 Details:
 
-- **Engine.** Weighted-median range from dated public anchors plus accepted confirmations, all in one currency. Fallback stays inside the country: city, then region, then the whole country, then "not sure yet". 15% fair band, outlier quarantine, a 24-hour same-device duplicate window, and device trust that grows with accepted confirmations and drops with quarantined ones.
-- **SERV graphs** (`POST /v1/responses` on `inference-api.openserv.ai`). A live check sends the item, quote, currency, country, optional price-tag text, and comparables to the price-check graph. The graph returns the four-way verdict, range, median, explanation, and tip. A confirmed payment sends the trust-loop graph, which returns whether it was accepted, a score, and the trust before and after. If SERV is down, the local graph answers from the weighted median and the rule verdict.
-- **Reppo Eval Router** (`https://eval.reppo.xyz/api/v1/agents/evals`). When someone confirms what they paid on a live check, the evidence pack, the verdict, and the paid amount go to Reppo as one `claim` eval. Status refreshes when the check is read, when `/reppo` or `/metrics` loads, and from a daily Vercel cron (`/api/cron/reppo-sync`), so no eval is left unread on serverless. Reading a result costs no credits. Latency is Reppo's own queue-to-result time. On completion, a score of 85 or more multiplies that confirmation's trust by 1.15 (capped at 1.2); a rejection or a score under 60 halves it (floor 0.05). Each eval is applied once and recorded as boosted, unchanged, or reduced, with the confirmation's exact weight before and after, Reppo's rubric scores and evaluator agreement.
-- **Anything, anywhere.** Every ISO country and currency is supported, with `Intl.NumberFormat` money formatting and local units (pounds and US gallons in the US, kilograms and litres elsewhere). Items and places are free text: a new item or town gets its own key, starts as "not sure yet", and builds a range from confirmations.
-- **Photo reader** runs in the browser with tesseract.js after a greyscale and contrast pass. Photos are never uploaded. It reads currency marks such as ₦, $, £, €, ₹, KSh and R$, skips pack sizes such as 75cl, and always asks you to check the number.
-- **Telegram bot** uses buttons, not slash commands: Check a price, Price board, Reppo scores, How it works, Change country, and Accuracy. After I paid this, Refresh score shows Reppo's score, decision, route, evaluator agreement and what it changed. It asks for your country once (or reads it from your Telegram language when it has a region), then guides you through the item, unit, place and price. The verdict has I paid this, Looks fair and Looks off. How it works, the board and Accuracy include a short summary and a link to the web page. Slash commands still work as hidden fallbacks; the bot menu only lists `/start`.
+- **Engine.** Weighted-median range from dated public anchors plus accepted confirmations, all in one currency. Evidence stays inside the country: city, then region, then the whole country, then other places in the country at half weight. 15% fair band, outlier quarantine, a 24-hour same-device duplicate window, and device trust that grows with accepted confirmations and drops with quarantined ones.
+- **Reppo Eval Router** (`https://eval.reppo.xyz/api/v1/agents/evals`). When someone confirms what they paid on a live check, the evidence pack, the verdict, and the paid amount go to Reppo as one `claim` eval. Status refreshes when the check is read, when `/reppo` or `/metrics` loads, and from a daily Vercel cron (`/api/cron/reppo-sync`), so no eval is left unread on serverless. Reading a result costs no credits. On completion, a score of 85 or more multiplies that confirmation's trust by 1.15 (capped at 1.2); a rejection or a score under 60 halves it (floor 0.05). Each eval is applied once and recorded as boosted, unchanged, or reduced, with the confirmation's exact weight before and after, Reppo's rubric scores and evaluator agreement.
+- **Anything, anywhere.** Every ISO country and currency is supported, with `Intl.NumberFormat` money formatting and local units (pounds and US gallons in the US, kilograms and litres elsewhere). Items and places are free text: a new item or town gets its own key, starts with no prices, and builds a range from confirmations.
+- **Photo reader** runs in the browser with tesseract.js after a greyscale and contrast pass. Photos are never uploaded. It reads currency marks such as ₦, N, $, £, €, ₹, KSh and R$, skips pack sizes such as 75cl, and always asks you to check the number.
+- **Telegram bot** uses buttons, not slash commands: Check a price, Price board, Reppo scores, How it works, Change country, and Accuracy. The verdict message carries the confidence and a "Checked by SERV graph" line with a link to the run. After I paid this, Refresh score shows Reppo's score, decision, route, evaluator agreement and what it changed. Slash commands still work as hidden fallbacks; the bot menu only lists `/start`.
 - **Abuse limits**: 30 checks and 20 confirmations per 10 minutes per IP and device, per instance.
 
 ## Where Reppo works
@@ -127,7 +122,7 @@ Reppo is the independent judge in Fair Price. It acts at one point, and it is vi
 | `cmwduf0ex000108iacwyug7j9` | Petrol, California, US, quoted $12 a gallon | Too high | $3 | 92, accepted, 91 s | counts 15% more |
 | `cmwdubc8l000008iaslqp1936` | Eggs, US, quoted $4.50 a dozen | Too high | $2 | 71, accepted, 58 s | weight kept |
 
-8 evals in 4 countries: 5 accepted, 3 not accepted, average 70.5, median 71, best 92, 3,520 credits. The best score went to a check where Ada called a $12 gallon of petrol too high and the buyer then paid $3: Reppo rewarded a correct warning. Reppo is strict: checks with no local data ("not sure yet") or a thin evidence trail score lower, and those confirmations count less, which is the point.
+8 evals in 4 countries: 5 accepted, 3 not accepted, average 70.5, median 71, best 92, 3,520 credits. The best score went to a check where Ada called a $12 gallon of petrol too high and the buyer then paid $3: Reppo rewarded a correct warning. Reppo is strict: checks with no local data (shown then as "not sure yet") or a thin evidence trail score lower, and those confirmations count less, which is the point.
 
 Fixed on 18 Nov: three of these evals (92, 76 and 71) had finished at Reppo but were never read back, because results were only fetched when someone reopened the check. The feed sync and daily cron now read every unfinished eval, so their scores and trust effects are applied.
 
@@ -215,7 +210,7 @@ Per country (all cases):
 | India (INR) | 9 | 4 / 5 | 44.4% | 88.9% |
 | Brazil (BRL) | 7 | 4 / 3 | 100% | 100% |
 
-Honest limits: Nigeria's 73 cases and numbers are unchanged from the Nigeria-only version. Outside Nigeria most cases are controls or close anchors (for example Kenyan towns whose EPRA maximum sits within 1 to 6 percent of the national average), so those 100% scores are a sanity check, not proof. India shows the real gap: towns with no seed figure start at "not sure yet" until confirmations arrive. The simulated confirmations are drawn around the same references used for the labels, so the after-feedback number shows the loop works, not real-world accuracy. The benchmark measures the engine; SERV's wording is not scored here. Reppo scores live checks separately.
+Honest limits: Nigeria's 73 cases and numbers are unchanged from the Nigeria-only version. Outside Nigeria most cases are controls or close anchors (for example Kenyan towns whose EPRA maximum sits within 1 to 6 percent of the national average), so those 100% scores are a sanity check, not proof. India shows the real gap: towns with no seed figure use the country's other prices at half weight, with low confidence, until confirmations arrive. The simulated confirmations are drawn around the same references used for the labels, so the after-feedback number shows the loop works, not real-world accuracy. The benchmark measures the engine; SERV's wording is not scored here. Reppo scores live checks separately.
 
 ## Checks you can run
 

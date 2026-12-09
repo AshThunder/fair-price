@@ -82,7 +82,7 @@ export const priceOutputSchema = explainedSchema.extend({
   note: z.string().nullable(),
   reasons: z.array(z.string()),
   quotes: z.array(z.string()),
-  confidence: z.enum(["low", "medium", "high"]),
+  confidence: z.enum(["none", "low", "medium", "high"]),
   guess: z.object({ low: z.number(), high: z.number() }).nullable(),
   tipQuality: z.enum(["pass", "replaced", "plain"]),
 });
@@ -106,6 +106,8 @@ export const trustInputSchema = z.object({
   unit: z.string().min(1),
   itemName: z.string().nullable().optional(),
   deviceHash: z.string().min(1),
+  reporterHash: z.string().nullable().optional(),
+  vouchesForOwnReport: z.boolean().optional(),
   demo: z.boolean(),
   source: z.enum(["typed", "photo-confirmed", "demo-seed", "telegram"]),
   observations: z.array(observationSchema),
