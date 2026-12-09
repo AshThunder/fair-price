@@ -53,9 +53,9 @@ export async function readPriceFromPhoto(file: File, currency = "NGN"): Promise<
       const { data } = await worker.recognize(source);
       texts.push(data.text ?? "");
       const hint = parsePriceFromText(texts.join("\n"), currency);
-      if (hint.amount && hint.currencyGuess === currency) return hint;
+      if (hint.amount && hint.currencyGuess === currency) return { ...hint, text: texts.join("\n") };
     }
-    return parsePriceFromText(texts.join("\n"), currency);
+    return { ...parsePriceFromText(texts.join("\n"), currency), text: texts.join("\n") };
   } finally {
     await worker.terminate();
   }

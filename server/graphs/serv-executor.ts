@@ -9,9 +9,11 @@ import { labelFromOutcome } from "./outcomes.js";
 import type { PriceOutput } from "./price-check.js";
 import type { PriceInput } from "./price-types.js";
 import { localGraphExecutor } from "./runner.js";
-import { runGate, type TrustInput, type TrustOutput } from "./trust-loop.js";
+import { designFor } from "./design.js";
+import { SERV_MIN_COMPARABLES, servComparables } from "./serv-evidence.js";
+import { runGate, runScore, type TrustInput, type TrustOutput } from "./trust-loop.js";
 import {
-  estimateCostUsd,
+  estimateServGraphCostUsd,
   type DecisionOutcome,
   type GraphDefinition,
   type GraphExecutor,
@@ -65,6 +67,7 @@ interface ServCall {
   promptTokens: number | null;
   completionTokens: number | null;
   costUsd: number | null;
+  costBasis: "reported" | "estimate" | null;
   nodes: NodeLog[];
   durationMs: number;
 }
@@ -91,7 +94,7 @@ async function runPrice(input: PriceInput, started: number): Promise<GraphRunRes
   const payload = priceGraphInput(input);
   const call = await callGraph(priceGraphId(), payload);
   const parsed = parsePrice(call.output);
-  const output = toPriceOutput(input, parsed);
+  const output = toPriceOutput(input, parsed, payload.comparables.length);
   return { output, log: successLog("price-check", call, started, parsed.verdict) };
 }
 
@@ -120,18 +123,23 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     await store.setObservationOutcome(observation.id, status, trust);
     observation = { ...observation, status, trust };
   }
+  // Reppo stays the independent judge: an accepted confirmation is still submitted to it, and its
+  // score and trust change arrive through the existing Reppo sync. SERV's own score is shown only
+  // when Reppo did not run (demo, no key, daily cap).
+  const scored = await runScore({ ...gated, observation, gateStatus: observation?.status ?? gated.gateStatus });
+  const reppoRan = scored.evalId != null;
   const effect =
     parsed.newTrust > parsed.oldTrust + 0.0001 ? "boosted" : parsed.newTrust + 0.0001 < parsed.oldTrust ? "reduced" : "unchanged";
   const output: TrustOutput = {
-    ...gated,
+    ...scored,
     observation,
     gateStatus: observation?.status ?? gated.gateStatus,
-    evalId: null,
-    reppoState: "checked",
-    reppoMessage: "SERV trust loop",
-    score: parsed.reppoScore,
-    decision: parsed.accepted ? "accept" : "reject",
-    route: parsed.accepted ? "ship" : "block",
+    evalId: scored.evalId,
+    reppoState: reppoRan ? scored.reppoState : "checked",
+    reppoMessage: reppoRan ? scored.reppoMessage : "SERV trust loop (Reppo did not run)",
+    score: reppoRan ? scored.score : parsed.reppoScore,
+    decision: reppoRan ? scored.decision : parsed.accepted ? "accept" : "reject",
+    route: reppoRan ? scored.route : parsed.accepted ? "ship" : "block",
     trustEffect: effect,
     trustBefore: parsed.oldTrust,
     trustAfter: parsed.newTrust,
@@ -193,24 +201,14 @@ export interface TrustGraphInput {
 
 /** Build the hosted price-check input. Only the six allowed keys are present. */
 export function priceGraphInput(input: PriceInput): PriceGraphInput {
-  const comparables: PriceGraphComparable[] = [];
-  for (const obs of input.observations) {
-    if (obs.itemId !== input.item.id || obs.status !== "accepted") continue;
-    if ((obs.currency ?? input.currency) !== input.currency) continue;
-    comparables.push({ price: obs.price, trustWeight: obs.trust });
-  }
-  for (const ref of input.refs) {
-    if (ref.itemId !== input.item.id || ref.currency !== input.currency) continue;
-    if (ref.areaId !== input.area.id && ref.areaId !== input.area.country) continue;
-    comparables.push({ price: ref.price, trustWeight: 0.8 });
-  }
+  const comparables = servComparables(input);
   return {
     itemDescription: input.itemName,
     quotedPrice: input.quote,
     currency: input.currency,
     country: input.area.country,
     priceTagPhotoText: input.photoText?.trim() || null,
-    comparables: comparables.slice(0, 12),
+    comparables,
   };
 }
 
@@ -229,23 +227,27 @@ export function trustGraphInput(fields: TrustGraphInput): TrustGraphInput {
   };
 }
 
-function toPriceOutput(input: PriceInput, parsed: ServPriceBody): PriceOutput {
+function toPriceOutput(input: PriceInput, parsed: ServPriceBody, comparableCount: number): PriceOutput {
   const base = codeVerdict(input.item, input.area, input.quote, input.refs, input.observations, input.areas, new Date(input.asOf), {
     includeDemo: input.demo,
   });
   const label = labelFromOutcome(parsed.verdict);
   const range = { ...base.range };
   if (parsed.verdict === "not_sure_yet") {
-    range.mid = parsed.median;
-    range.low = null;
-    range.high = null;
+    // SERV's verdict stands. The local evidence (prices, sample size, band) stays so the shopper
+    // sees what was found; the card labels a band under "not sure yet" as thin evidence.
+    range.thin = true;
   } else if (parsed.range && parsed.median != null) {
     range.mid = parsed.median;
     range.low = parsed.range.low;
     range.high = parsed.range.high;
   }
   const code = { ...base, label, range };
-  const explanation = parsed.explanation.trim() || "The usual range comes from prices people have confirmed nearby.";
+  let explanation = parsed.explanation.trim() || "The usual range comes from prices people have confirmed nearby.";
+  if (parsed.verdict === "not_sure_yet" && comparableCount < SERV_MIN_COMPARABLES) {
+    const noun = comparableCount === 1 ? "price" : "prices";
+    explanation += " The check had " + comparableCount + " comparable " + noun + " and needs " + SERV_MIN_COMPARABLES + " to call it.";
+  }
   const tip = parsed.tip.trim();
   const fmt = (n: number) => money(n, input.area.currency, localeFor(input.area.country));
   const quotes = code.range.points.slice(0, 3).map((p) => `${p.label}: ${fmt(p.price)}`);
@@ -299,6 +301,8 @@ function successLog(graphId: string, call: ServCall, started: number, outcome: s
     promptTokens: call.promptTokens,
     completionTokens: call.completionTokens,
     estimatedCostUsd: call.costUsd,
+    costBasis: call.costUsd == null ? null : call.costBasis,
+    designSteps: designFor(graphId),
     nodes,
   };
 }
@@ -368,13 +372,17 @@ async function callGraph(model: string, payload: unknown): Promise<ServCall> {
   }
   const promptTokens = token(usageField(body, "input_tokens"));
   const completionTokens = token(usageField(body, "output_tokens"));
-  const costUsd = readCost(body) ?? estimateCostUsd(typeof body.model === "string" ? body.model : model, promptTokens, completionTokens);
+  const reported = readCost(body);
+  const graphId = model === trustGraphId() ? "trust-loop" : "price-check";
+  const costUsd = reported ?? estimateServGraphCostUsd(graphId, promptTokens, completionTokens);
+  const costBasis = costUsd == null ? null : reported != null ? "reported" : "estimate";
   return {
     responseId: typeof body.id === "string" ? body.id : null,
     output,
     promptTokens,
     completionTokens,
     costUsd,
+    costBasis,
     nodes: readSteps(body, costUsd),
     durationMs: Date.now() - started,
   };
@@ -447,12 +455,12 @@ function token(value: unknown): number | null {
 }
 
 function readCost(body: Record<string, unknown>): number | null {
-  const direct = numberOrNull(body.cost) ?? numberOrNull(body.total_cost);
+  const direct = numberOrNull(body.cost) ?? numberOrNull(body.total_cost) ?? numberOrNull(body.cost_usd) ?? numberOrNull(body.total_cost_usd);
   if (direct != null) return direct;
   const usage = body.usage;
   if (usage && typeof usage === "object") {
     const row = usage as Record<string, unknown>;
-    return numberOrNull(row.cost) ?? numberOrNull(row.total_cost);
+    return numberOrNull(row.cost) ?? numberOrNull(row.total_cost) ?? numberOrNull(row.cost_usd) ?? numberOrNull(row.total_cost_usd);
   }
   return null;
 }

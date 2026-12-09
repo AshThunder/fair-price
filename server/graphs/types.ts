@@ -74,7 +74,17 @@ export interface GraphRunLog {
   completionTokens: number | null;
   /** Provider cost when SERV reports one, otherwise the sum of step estimates. */
   estimatedCostUsd: number | null;
+  /** reported: SERV sent a cost. estimate: tokens times the model rate card. */
+  costBasis?: "reported" | "estimate" | null;
+  /** The hosted graph's step list from our definitions. Not measured per run. */
+  designSteps?: GraphDesignStep[];
   nodes: NodeLog[];
+}
+
+export interface GraphDesignStep {
+  nodeId: string;
+  kind: NodeKind;
+  model: string | null;
 }
 
 export interface GraphRunResult<T> {
@@ -122,6 +132,22 @@ export function estimateCostUsd(model: string | null, prompt: number | null, com
   const rate = USD_PER_MILLION[model];
   if (!rate) return null;
   return Math.round(((prompt * rate.input + completion * rate.output) / 1_000_000) * 1e6) / 1e6;
+}
+
+/**
+ * USD per 1M tokens for the models inside the hosted graphs. SERV returns one token total per
+ * run, so the price-check graph is priced at the higher of its two models (GPT-5.4 Nano,
+ * $0.20 in / $1.25 out; GPT-6-Luna is $0.13 / $0.65). That makes the estimate an upper bound.
+ */
+const SERV_GRAPH_RATES: Record<string, { input: number; output: number }> = {
+  "price-check": { input: 0.2, output: 1.25 },
+  "trust-loop": { input: 0.2, output: 1.25 },
+};
+
+export function estimateServGraphCostUsd(graphId: string, prompt: number | null, completion: number | null): number | null {
+  const rate = SERV_GRAPH_RATES[graphId];
+  if (!rate || prompt == null || completion == null) return null;
+  return Math.round(((prompt * rate.input + completion * rate.output) / 1_000_000) * 1e7) / 1e7;
 }
 
 export function agentTimeoutMs(): number {

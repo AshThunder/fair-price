@@ -3,6 +3,8 @@ export interface PriceHint {
   /** ISO code when a currency mark was read next to the amount, else "unknown". */
   currencyGuess: string;
   raw: string | null;
+  /** Everything the reader saw on the tag, for the price-check graph. Browser only. */
+  text?: string;
 }
 
 // A number, optionally led by a currency mark. OCR often reads ₦ as N, #, or §.

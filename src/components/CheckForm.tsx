@@ -41,6 +41,7 @@ export function CheckForm({
   const [source, setSource] = useState<"typed" | "photo-confirmed">("typed");
   const [photoUrl, setPhotoUrl] = useState<string | null>(null);
   const [ocrNote, setOcrNote] = useState<string | null>(null);
+  const [photoText, setPhotoText] = useState("");
   const [fieldError, setFieldError] = useState<{ field: "item" | "quote"; text: string } | null>(null);
   const [reading, setReading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
@@ -88,9 +89,11 @@ export function CheckForm({
     if (photoUrl) URL.revokeObjectURL(photoUrl);
     setPhotoUrl(URL.createObjectURL(file));
     setReading(true);
+    setPhotoText("");
     setOcrNote("Reading the price from your photo");
     try {
       const hint = await readPriceFromPhoto(file, info.currency);
+      setPhotoText((hint.text ?? "").replace(/\s+/g, " ").trim().slice(0, 500));
       if (hint.amount) {
         setQuote(String(hint.amount));
         const other = hint.currencyGuess !== "unknown" && hint.currencyGuess !== info.currency;
@@ -110,11 +113,12 @@ export function CheckForm({
   }
 
   async function run(input: { country: string; itemId?: string; itemText?: string; unit?: string; place: string; quote: number; source: "typed" | "photo-confirmed" }) {
+    const priceTagPhotoText = input.source === "photo-confirmed" && photoText ? photoText : undefined;
     setSubmitting(true);
     onBusy(true);
     onError(null);
     try {
-      const { verdict } = await api.check({ ...input, place: input.place.trim() || undefined, deviceId: getDeviceId(), demo });
+      const { verdict } = await api.check({ ...input, place: input.place.trim() || undefined, deviceId: getDeviceId(), demo, priceTagPhotoText });
       onResult(verdict);
     } catch (err) {
       onError(err instanceof Error ? err.message : "The check could not be completed.");

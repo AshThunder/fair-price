@@ -19,7 +19,7 @@ const STACK_LINE: Record<PublicVerdict["label"], string> = {
   fair: "Inside the usual range",
   high: "Above the usual range",
   low: "Below the usual range",
-  uncertain: "Not enough local prices for a range",
+  uncertain: "Too few comparable prices to call it",
 };
 
 const FALLBACK_NOTE: Record<string, string> = {
@@ -33,6 +33,7 @@ const FALLBACK_NOTE: Record<string, string> = {
 function RangeRuler({ v }: { v: PublicVerdict }) {
   const reduce = useReducedMotion();
   const fmt = (n: number) => money(n, v.currency, v.locale);
+  const thinBand = v.label === "uncertain" && v.low != null && v.high != null && v.mid != null;
   if (v.low == null || v.high == null || v.mid == null) {
     return (
       <div className="range-empty">
@@ -69,13 +70,18 @@ function RangeRuler({ v }: { v: PublicVerdict }) {
       <figcaption className="ruler-legend">
         <span>
           <i className="ruler-key ruler-key-band" aria-hidden="true" />
-          Usual {fmt(v.low)} to {fmt(v.high)}
+          {thinBand ? "Prices found" : "Usual"} {fmt(v.low)} to {fmt(v.high)}
         </span>
         <span>
           <i className={`ruler-key ruler-key-you ${v.label}`} aria-hidden="true" />
           You {fmt(v.quote)}
         </span>
       </figcaption>
+      {thinBand ? (
+        <p className="muted small">
+          Based on {v.sampleSize} {v.sampleSize === 1 ? "price" : "prices"}, too few to call it. Confirm what you pay to firm this up.
+        </p>
+      ) : null}
     </figure>
   );
 }
