@@ -13,6 +13,29 @@ export const HIGH_MIN_WEIGHT = 1.5;
 /** The narrowest band, as a share of the middle price, each tier may show. High uses the engine's own formula. */
 export const MIN_BAND: Record<Confidence, number> = { high: 0, medium: 0.12, low: 0.2, none: 0 };
 
+/**
+ * High confidence: half-width = max(1.5 x MAD, HIGH_MIN_HALF_WIDTH x middle). Same as the hosted graph's
+ * parameter highMinHalfWidthFraction. When every comparable is the same price (MAD = 0) the band is +/-10 percent.
+ */
+export const HIGH_MIN_HALF_WIDTH = 0.03;
+export const HIGH_MAD_ZERO_HALF_WIDTH = 0.1;
+export const HIGH_MAD_FACTOR = 1.5;
+
+/** Median absolute deviation of the comparable prices around the middle price. */
+export function medianAbsDeviation(prices: number[], middle: number): number {
+  const dev = prices.filter((p) => Number.isFinite(p)).map((p) => Math.abs(p - middle)).sort((a, b) => a - b);
+  if (dev.length === 0) return 0;
+  const i = Math.floor(dev.length / 2);
+  return dev.length % 2 === 0 ? (dev[i - 1] + dev[i]) / 2 : dev[i];
+}
+
+/** Half-width of the high-confidence band, in price units. */
+export function highHalfWidth(middle: number, prices: number[]): number {
+  const mad = medianAbsDeviation(prices, middle);
+  if (mad === 0) return middle * HIGH_MAD_ZERO_HALF_WIDTH;
+  return Math.max(HIGH_MAD_FACTOR * mad, HIGH_MIN_HALF_WIDTH * middle);
+}
+
 export function confidenceFrom(count: number, totalWeight: number): Confidence {
   if (!(count > 0)) return "none";
   if (count >= HIGH_MIN_COMPARABLES && totalWeight >= HIGH_MIN_WEIGHT) return "high";

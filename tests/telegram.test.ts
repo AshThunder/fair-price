@@ -99,7 +99,7 @@ describe("Telegram handler with synthetic updates", () => {
     expect(lastText()).toContain("What price");
 
     await handleTelegramUpdate(msg(chat, "1,400"));
-    expect(lastText()).toMatch(/Verdict: Fair price/);
+    expect(lastText()).toMatch(/Verdict: Too high/);
     expect(lastText()).toContain("₦1,400");
     expect(lastText()).toContain("Prices gathered by Fair Price engine");
     expect(lastText()).toMatch(/Reppo scores it once you confirm|Scored by Reppo/);
@@ -175,7 +175,7 @@ describe("Telegram handler with synthetic updates", () => {
     await handleTelegramUpdate(msg(chat, "1 kg"));
     await handleTelegramUpdate(msg(chat, "Kano"));
     await handleTelegramUpdate(msg(chat, "1400"));
-    expect(lastText()).toMatch(/Verdict: Fair price/);
+    expect(lastText()).toMatch(/Verdict: Too high/);
 
     await handleTelegramUpdate(cb(chat, "fb:fair"));
     expect(lastText()).toContain("Thanks, that feedback is saved");

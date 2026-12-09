@@ -12,7 +12,7 @@ import type {
   VerdictLabel,
 } from "./types.js";
 import { areaChain, areaFromId, itemUnit, localeFor, money, perUnit } from "./geo.js";
-import { confidenceFrom, MIN_BAND } from "./confidence.js";
+import { confidenceFrom, highHalfWidth, MIN_BAND } from "./confidence.js";
 
 export const FAIR_BAND = 0.15;
 export const MIN_SAMPLES_FOR_CERTAIN = 1;
@@ -309,7 +309,12 @@ export function withConfidence(range: RangeResult, comparables: Comparable[]): R
   const total = round3(comparables.reduce((s, c) => s + c.trustWeight, 0));
   const confidence = confidenceFrom(comparables.length, total);
   const out: RangeResult = { ...range, confidence, comparables: comparables.length, comparableWeight: total };
-  if (out.mid != null && out.low != null && out.high != null) {
+  if (out.mid != null && out.low != null && out.high != null && confidence === "high") {
+    // High: the band is the hosted graph's rule, so the local fallback shows the same range as SERV.
+    const half = highHalfWidth(out.mid, comparables.map((c) => c.price));
+    out.low = out.mid - half;
+    out.high = out.mid + half;
+  } else if (out.mid != null && out.low != null && out.high != null) {
     const floor = MIN_BAND[confidence];
     out.low = Math.min(out.low, out.mid * (1 - floor));
     out.high = Math.max(out.high, out.mid * (1 + floor));
