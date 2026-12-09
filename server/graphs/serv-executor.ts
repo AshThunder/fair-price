@@ -120,7 +120,8 @@ async function runTrust(input: TrustInput, started: number): Promise<GraphRunRes
     currentTrust: device.trust,
     confirmerId: input.deviceHash,
     processedPaymentIds: input.observations.filter((o) => o.deviceHash === input.deviceHash).map((o) => o.id).slice(0, 20),
-    medianPrice: stored?.code.range.mid ?? null,
+    // The hosted graph rejects a null median. With no range on file, the one price known for this check, the quote, stands in.
+    medianPrice: stored?.code.range.mid ?? stored?.quote ?? input.price,
   });
   const call = await callGraph(trustGraphId(), payload);
   const parsed = parseTrust(call.output);
@@ -218,7 +219,7 @@ export interface TrustGraphInput {
   currentTrust: number;
   confirmerId: string;
   processedPaymentIds: string[];
-  medianPrice: number | null;
+  medianPrice: number;
 }
 
 /** Build the hosted price-check input. Only the six allowed keys are present. */

@@ -168,6 +168,9 @@ describe("the SERV trust graph rejecting a self-confirmation", () => {
     const payload = JSON.parse(sent.input);
     expect(payload.contributorId).toBe(input.deviceHash);
     expect(payload.confirmerId).toBe(input.deviceHash);
+    expect(Object.values(payload).every((v) => v !== null && v !== undefined)).toBe(true);
+    expect(Array.isArray(payload.processedPaymentIds)).toBe(true);
+    expect(typeof payload.medianPrice).toBe('number');
     expect(same.log.executor).toBe("serv");
     expect(same.log.status).toBe("ok");
     expect(same.log.servResponseId).toBe("resp_trust_rej");

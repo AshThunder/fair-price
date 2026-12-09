@@ -179,7 +179,7 @@ describe("the API tells the card who answered, and says why a self-confirmation 
     const calls: string[] = [];
     vi.stubGlobal(
       "fetch",
-      vi.fn(async (url: unknown, init?: { body?: string }) => {
+      vi.fn(async (_url: unknown, init?: { body?: string }) => {
         const model = JSON.parse(String(init?.body ?? "{}")).model as string;
         calls.push(model);
         if (model === "gr_aa29224be772b677") {

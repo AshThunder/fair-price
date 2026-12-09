@@ -368,6 +368,9 @@ app.get("/api/verdict/:id", async (c) => {
 export const SELF_CONFIRM_MESSAGE =
   "The trust graph did not count this: the same device checked the price and confirmed it. Ranges only move when someone else confirms a price.";
 
+export const SERV_REJECT_MESSAGE =
+  "The trust graph did not count this confirmation. It holds back duplicates, incomplete records, and prices far from the usual range.";
+
 app.post("/api/feedback", async (c) => {
   const body = (await c.req.json().catch(() => ({}))) as {
     verdictId?: string;
@@ -433,7 +436,7 @@ app.post("/api/feedback", async (c) => {
     reppo,
     graphRunId,
     executor: loopExecutor,
-    message: gateReason === "self-confirmation" ? SELF_CONFIRM_MESSAGE : null,
+    message: gateReason === "self-confirmation" ? SELF_CONFIRM_MESSAGE : gateReason === "serv-rejected" ? SERV_REJECT_MESSAGE : null,
   });
 });
 
